@@ -38,5 +38,5 @@
 - **新对话先读 [docs/STATUS.md](docs/STATUS.md)**（现状、下一步、代码结构、关键设计决定、构建/预览/部署要点、已知风险）。
 - 进度总览与配置说明：[README.md](README.md)；验收记录与实机验收步骤：[docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。
 - PC 1.03 舞台链路逆向结论：[docs/RE_PC103_STAGE.md](docs/RE_PC103_STAGE.md)；地址与偏移事实源：[src/native_layout.h](src/native_layout.h)。
-- 构建 `scripts/build.ps1`（含 `HookSiteCheck` 离线演练，只读映射游戏本体；编译器必须英文输出，脚本已处理）；离线截图 `build/release/StageSwapPreview.exe --smoke …`（见 README）；部署 `scripts/deploy.ps1`（游戏运行时拒绝、保留已有 `settings.ini`）。
+- 构建 `scripts/build.ps1`（含 `HookSiteCheck` 离线演练，只读映射游戏本体；编译器必须英文输出，脚本已处理）；离线截图 `build/release/StageSwapPreview.exe --smoke …`（见 README）；部署 `scripts/deploy.ps1`（构建通过后**实时复检** `DivaMegaMix.exe`，未运行则直接部署，运行中拒绝且不强杀，保留已有 `settings.ini`）。
 - 逆向辅助脚本在 `tools/re/`（只读读取游戏映像；派生文件写入 `artifacts/re/`，不入库）。

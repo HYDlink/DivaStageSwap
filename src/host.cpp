@@ -4,7 +4,9 @@
 #include <imgui.h>
 #include <imgui_impl_win32.h>
 #include <imgui_impl_dx11.h>
+#include <windowsx.h>
 #include <algorithm>
+#include <cstdio>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND,UINT,WPARAM,LPARAM);
 
@@ -30,6 +32,29 @@ bool HotkeyMatches(const ParsedHotkey& hk,WPARAM w) {
     const bool shift=(GetKeyState(VK_SHIFT)&0x8000)!=0;
     const bool alt=(GetKeyState(VK_MENU)&0x8000)!=0;
     return ctrl==hk.ctrl && shift==hk.shift && alt==hk.alt;
+}
+
+bool MouseClientPos(HWND hwnd,UINT message,LPARAM l,float& x,float& y) {
+    if(message==WM_MOUSEWHEEL || message==WM_MOUSEHWHEEL) {
+        POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+        if(!ScreenToClient(hwnd,&pt)) return false;
+        x=static_cast<float>(pt.x);
+        y=static_cast<float>(pt.y);
+        return true;
+    }
+    if(message>=WM_MOUSEFIRST && message<=WM_MOUSELAST) {
+        x=static_cast<float>(GET_X_LPARAM(l));
+        y=static_cast<float>(GET_Y_LPARAM(l));
+        return true;
+    }
+    return false;
+}
+
+bool IsMouseButtonDownMsg(UINT message) {
+    return message==WM_LBUTTONDOWN || message==WM_LBUTTONDBLCLK
+        || message==WM_RBUTTONDOWN || message==WM_RBUTTONDBLCLK
+        || message==WM_MBUTTONDOWN || message==WM_MBUTTONDBLCLK
+        || message==WM_XBUTTONDOWN || message==WM_XBUTTONDBLCLK;
 }
 }
 
@@ -200,8 +225,20 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
     if(key && down && !(l&(1LL<<30)) && HotkeyMatches(view.hotkey,w)) {
         if(view.open && view.passive) {
             // 自动弹出的旁观面板：热键转为完整接管（键盘进入面板），而不是关闭。
+            if(diagnostic) {
+                const auto& b=view.hdrBackgroundBounds;
+                const auto& io=ImGui::GetIO();
+                char buf[256]{};
+                std::snprintf(buf,sizeof(buf),"旁观模式转完整接管（热键）；Display=%.0fx%.0f，面板=(%.0f,%.0f)-(%.0f,%.0f)，Mouse=(%.0f,%.0f)，passiveMouseOver=%d",
+                    io.DisplaySize.x,io.DisplaySize.y,b.x,b.y,b.z,b.w,io.MousePos.x,io.MousePos.y,view.passiveMouseOver?1:0);
+                diagnostic(buf);
+            }
             view.Promote();
             ImGui::GetIO().ClearInputKeys();
+            POINT pt{};
+            if(GetCursorPos(&pt) && ScreenToClient(hwnd,&pt)) {
+                ImGui::GetIO().AddMousePosEvent(static_cast<float>(pt.x),static_cast<float>(pt.y));
+            }
             swallowed[w&255]=true;
             UpdateInputCapture(GetTickCount64());
             return 0;
@@ -232,24 +269,46 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
     if(message==WM_ACTIVATE && LOWORD(w)==WA_INACTIVE) ResetInputState("窗口失活");
 
     if(view.open && view.passive) {
-        const bool mouse=(message>=WM_MOUSEFIRST && message<=WM_MOUSELAST);
+        const bool mouse=(message>=WM_MOUSEFIRST && message<=WM_MOUSELAST) || message==WM_MOUSELEAVE;
         const bool ime=(message>=WM_IME_STARTCOMPOSITION && message<=WM_IME_COMPOSITION) || (message>=WM_IME_SETCONTEXT && message<=WM_IME_KEYUP);
         const bool text=view.passiveTextInput;
-        if(mouse) {
-            // 鼠标位置始终交给 ImGui 以便悬停判断；只有在面板上方时才吞掉，否则照常给游戏。
+        if(message==WM_SETFOCUS || message==WM_SETCURSOR) {
             ImGui_ImplWin32_WndProcHandler(hwnd,message,w,l);
-            if(view.passiveMouseOver) {
-                if(message==WM_LBUTTONDOWN) swallowedMouse[0]=true;
-                if(message==WM_RBUTTONDOWN) swallowedMouse[1]=true;
-                if(message==WM_MBUTTONDOWN) swallowedMouse[2]=true;
-                if(message==WM_LBUTTONUP) swallowedMouse[0]=false;
-                if(message==WM_RBUTTONUP) swallowedMouse[1]=false;
-                if(message==WM_MBUTTONUP) swallowedMouse[2]=false;
-                return 0;
+        } else if(mouse) {
+            if(message==WM_MOUSELEAVE) {
+                ImGui_ImplWin32_WndProcHandler(hwnd,message,w,l);
+            } else {
+                // 鼠标位置始终交给 ImGui 以便悬停判断；按键/滚轮也先同步坐标，并用实时面板矩形兜底避免上一帧滞后。
+                float mx=0.0f,my=0.0f;
+                const bool hasPos=MouseClientPos(hwnd,message,l,mx,my);
+                if(hasPos) ImGui::GetIO().AddMousePosEvent(mx,my);
+                const bool hitPanel=hasPos && view.HitTestPanel(mx,my);
+                const bool overPanel=view.passiveMouseOver || hitPanel;
+                if(!passiveClickLogged && (message==WM_LBUTTONDOWN || message==WM_LBUTTONDBLCLK) && diagnostic) {
+                    passiveClickLogged=true;
+                    const auto& b=view.hdrBackgroundBounds;
+                    const auto& io=ImGui::GetIO();
+                    char buf[256]{};
+                    std::snprintf(buf,sizeof(buf),"旁观模式首次左键：pos=(%.0f,%.0f)，hitPanel=%d，passiveMouseOver=%d，Display=%.0fx%.0f，面板=(%.0f,%.0f)-(%.0f,%.0f)",
+                        mx,my,hitPanel?1:0,view.passiveMouseOver?1:0,io.DisplaySize.x,io.DisplaySize.y,b.x,b.y,b.z,b.w);
+                    diagnostic(buf);
+                }
+                if(!IsMouseButtonDownMsg(message) || overPanel || text) {
+                    ImGui_ImplWin32_WndProcHandler(hwnd,message,w,l);
+                }
+                if(overPanel) {
+                    if(message==WM_LBUTTONDOWN || message==WM_LBUTTONDBLCLK) swallowedMouse[0]=true;
+                    if(message==WM_RBUTTONDOWN || message==WM_RBUTTONDBLCLK) swallowedMouse[1]=true;
+                    if(message==WM_MBUTTONDOWN || message==WM_MBUTTONDBLCLK) swallowedMouse[2]=true;
+                    if(message==WM_LBUTTONUP) swallowedMouse[0]=false;
+                    if(message==WM_RBUTTONUP) swallowedMouse[1]=false;
+                    if(message==WM_MBUTTONUP) swallowedMouse[2]=false;
+                    return 0;
+                }
+                if(message==WM_LBUTTONUP && swallowedMouse[0]) { swallowedMouse[0]=false; return 0; }
+                if(message==WM_RBUTTONUP && swallowedMouse[1]) { swallowedMouse[1]=false; return 0; }
+                if(message==WM_MBUTTONUP && swallowedMouse[2]) { swallowedMouse[2]=false; return 0; }
             }
-            if(message==WM_LBUTTONUP && swallowedMouse[0]) { swallowedMouse[0]=false; return 0; }
-            if(message==WM_RBUTTONUP && swallowedMouse[1]) { swallowedMouse[1]=false; return 0; }
-            if(message==WM_MBUTTONUP && swallowedMouse[2]) { swallowedMouse[2]=false; return 0; }
         } else if(text && (key || message==WM_CHAR || message==WM_SYSCHAR || ime)) {
             // 正在输入搜索词：键盘只给面板；Esc 仅退出输入框。
             if(key && down && w!=VK_PROCESSKEY) swallowed[w&255]=true;
@@ -346,9 +405,33 @@ void Host::Frame(IDXGISwapChain* chain) {
     auto& io=ImGui::GetIO();
     if(io.DisplaySize.x<=0 || io.DisplaySize.y<=0 || !bufferDesc.Width || !bufferDesc.Height) return;
     io.DisplayFramebufferScale={bufferDesc.Width/io.DisplaySize.x,bufferDesc.Height/io.DisplaySize.y};
+    if(view.open && view.passive && window && GetForegroundWindow()==window) {
+        POINT pt{};
+        if(GetCursorPos(&pt) && ScreenToClient(window,&pt)) {
+            io.AddMousePosEvent(static_cast<float>(pt.x),static_cast<float>(pt.y));
+        }
+    }
     ImGui::NewFrame();
     view.Draw();
     ImGui::Render();
+
+    const bool nowPassiveOpen=view.open && view.passive;
+    if(nowPassiveOpen && !wasPassiveOpen) passiveClickLogged=false;
+    wasPassiveOpen=nowPassiveOpen;
+    if(view.open && diagnostic) {
+        RECT cr{};
+        if(window) GetClientRect(window,&cr);
+        const auto& b=view.hdrBackgroundBounds;
+        char buf[256]{};
+        std::snprintf(buf,sizeof(buf),"界面几何：Display=%.0fx%.0f，BackBuffer=%ux%u，Client=%ldx%ld，Scale=%.2fx%.2f，面板=(%.0f,%.0f)-(%.0f,%.0f)",
+            io.DisplaySize.x,io.DisplaySize.y,bufferDesc.Width,bufferDesc.Height,
+            cr.right-cr.left,cr.bottom-cr.top,io.DisplayFramebufferScale.x,io.DisplayFramebufferScale.y,
+            b.x,b.y,b.z,b.w);
+        if(lastDisplayDiagnostic!=buf) {
+            lastDisplayDiagnostic=buf;
+            diagnostic(lastDisplayDiagnostic);
+        }
+    }
 
     if(wasOpen && !view.open) {
         releaseUntil=GetTickCount64()+120;

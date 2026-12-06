@@ -26,6 +26,9 @@ struct Host {
 
     UiColorRenderer uiColorRenderer;
     std::string lastUiColorDiagnostic;
+    std::string lastDisplayDiagnostic;
+    bool passiveClickLogged=false;
+    bool wasPassiveOpen=false;
     std::future<UiColorProfile> uiColorProfilePending;
     UiColorProfile uiColorProfile;
     fs::path uiColorProfileGame;

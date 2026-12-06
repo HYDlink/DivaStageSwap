@@ -35,6 +35,12 @@ public:
     bool styleDirty=false;
     ImVec4 hdrBackgroundBounds{0,0,0,0};
 
+    bool HitTestPanel(float x,float y) const {
+        return open && hdrBackgroundBounds.z>hdrBackgroundBounds.x && hdrBackgroundBounds.w>hdrBackgroundBounds.y
+            && x>=hdrBackgroundBounds.x && x<=hdrBackgroundBounds.z
+            && y>=hdrBackgroundBounds.y && y<=hdrBackgroundBounds.w;
+    }
+
     std::function<void()> onFirstOpen;
     std::function<void()> onOpen;
     // 数据来源；离线预览程序注入假数据。

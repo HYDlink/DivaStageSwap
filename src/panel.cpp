@@ -252,6 +252,9 @@ void Panel::Draw() {
         if(diagnostic) diagnostic("舞台目录未就绪："+cat->reason);
     }
     if(!open) {
+        hdrBackgroundBounds={0,0,0,0};
+        passiveTextInput=false;
+        passiveMouseOver=false;
         if(ShouldDrawBadge()) DrawBadge(sel,cat);
         firstFrame_=true;
         return;
