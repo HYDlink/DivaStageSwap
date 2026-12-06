@@ -2,8 +2,9 @@
 
 [app]
 title = "Stage Swap"
-hotkey_hint = "{hotkey} toggles this panel"
-passive_hint = "Auto-opened: the game still takes input. Press {hotkey} or click the search box to type"
+hotkey_hint = "{hotkey} toggles panel"
+passive_hint = "Game active · Tab to focus panel"
+focused_hint = "Panel focused · Ctrl+E Apply / Tab Return"
 
 [tab]
 stages = "Choose Stage"
@@ -93,7 +94,17 @@ theme = "Theme"
 theme_pearl = "Pearl"
 theme_classic = "Classic dark"
 hotkey = "Panel hotkey: {hotkey} (change hotkey in settings.ini)"
+cloud_save = "Cloud save mappings: {path}"
+cloud_pending = "Cloud save mappings: waiting for game save directory…"
 apply_note = "These options take effect the next time a PV starts. Camera, character items and character effects are always kept."
+
+[slot]
+shared = "Shared {letter}"
+song = "Song {index}"
+song_all = "Whole song"
+bind_checkbox = "Bind to current slot only ({slot})"
+bind_hint = "When checked, applies only to the active outfit slot and switches automatically with it."
+active_setting = "Now ({slot}): {mode} → {stage}"
 
 [catalog]
 loading = "Reading songs and stages…"

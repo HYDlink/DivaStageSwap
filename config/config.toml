@@ -1,6 +1,6 @@
 enabled = true
 name = "DIVA Stage Swap"
 description = "Replace a PV's stage with another song's stage before playback (target-stage lighting, old scene Auth3D hidden). Configure in settings.ini."
-version = "0.1.0"
+version = "0.1.1"
 author = "DivaStageSwap contributors"
 dll = ["DivaStageSwap.dll"]

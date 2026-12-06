@@ -264,11 +264,36 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
         return 0;
     }
 
-    if(message==WM_KILLFOCUS) ResetInputState("窗口失焦");
-    if(message==WM_ACTIVATEAPP && !w) ResetInputState("应用失活");
-    if(message==WM_ACTIVATE && LOWORD(w)==WA_INACTIVE) ResetInputState("窗口失活");
+    if(message==WM_IME_STARTCOMPOSITION) composing=true;
+    if(message==WM_IME_ENDCOMPOSITION) composing=false;
+    if(message==WM_KILLFOCUS) { composing=false; ResetInputState("窗口失焦"); }
+    if(message==WM_ACTIVATEAPP && !w) { composing=false; ResetInputState("应用失活"); }
+    if(message==WM_ACTIVATE && LOWORD(w)==WA_INACTIVE) { composing=false; ResetInputState("窗口失活"); }
 
     if(view.open && view.passive) {
+        const bool ctrl=(GetKeyState(VK_CONTROL)&0x8000)!=0;
+        const bool alt=(GetKeyState(VK_MENU)&0x8000)!=0;
+        const bool shift=(GetKeyState(VK_SHIFT)&0x8000)!=0;
+        if(key && down && !(l&(1LL<<30))) {
+            // 旁观态：Tab 切入面板聚焦；Ctrl+E / Ctrl+P 直接应用或还原（焦点仍留给游戏）。
+            if(w==VK_TAB && !ctrl && !alt && !shift) {
+                view.Promote();
+                ImGui::GetIO().ClearInputKeys();
+                swallowed[w&255]=true;
+                UpdateInputCapture(GetTickCount64());
+                return 0;
+            }
+            if(ctrl && !alt && w=='E') {
+                view.RequestQuickApply(false);
+                swallowed[w&255]=true;
+                return 0;
+            }
+            if(ctrl && !alt && w=='P') {
+                view.RequestQuickRestore(false);
+                swallowed[w&255]=true;
+                return 0;
+            }
+        }
         const bool mouse=(message>=WM_MOUSEFIRST && message<=WM_MOUSELAST) || message==WM_MOUSELEAVE;
         const bool ime=(message>=WM_IME_STARTCOMPOSITION && message<=WM_IME_COMPOSITION) || (message>=WM_IME_SETCONTEXT && message<=WM_IME_KEYUP);
         const bool text=view.passiveTextInput;
@@ -311,7 +336,23 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
             }
         } else if(text && (key || message==WM_CHAR || message==WM_SYSCHAR || ime)) {
             // 正在输入搜索词：键盘只给面板；Esc 仅退出输入框。
-            if(key && down && w!=VK_PROCESSKEY) swallowed[w&255]=true;
+            // 参照 DivaInGameSearch：在“选择舞台”页且未处于 IME 组词/弹窗时，
+        // 直接在宿主层拦截 ↑/↓/PgUp/PgDn 转给舞台列表，不喂给 ImGui，确保光标始终留在搜索框内、不跳焦点框。
+        if(key && !composing && view.IsStagesTab() && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)
+           && (w==VK_UP || w==VK_DOWN || w==VK_PRIOR || w==VK_NEXT)) {
+            if(down) {
+                const int repeats=std::max(1,static_cast<int>(l&0xFFFF));
+                if(w==VK_UP) view.QueueListMove(-repeats);
+                else if(w==VK_DOWN) view.QueueListMove(repeats);
+                else if(w==VK_PRIOR) view.QueueListMove(-10*repeats);
+                else if(w==VK_NEXT) view.QueueListMove(10*repeats);
+                swallowed[w&255]=true;
+            } else {
+                swallowed[w&255]=false;
+            }
+            return 0;
+        }
+        if(key && down && w!=VK_PROCESSKEY) swallowed[w&255]=true;
             if(key && !down) swallowed[w&255]=false;
             ImGui_ImplWin32_WndProcHandler(hwnd,message,w,l);
             if(ime) { useDefault=true; return 0; }
@@ -332,13 +373,64 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
         if(message==WM_MBUTTONUP) swallowedMouse[2]=releasedMouse[2]=false;
         if(key && !down) releasedKeys[w&255]=false;
 
-        if(key && down && w==VK_ESCAPE && !(l&(1LL<<30)) && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)) {
-            view.open=false;
-            view.OnUserClosed();
-            releaseUntil=GetTickCount64()+120;
-            swallowed[w&255]=true;
-            ImGui::GetIO().ClearInputKeys();
-            UpdateInputCapture(GetTickCount64());
+        const bool ctrl=(GetKeyState(VK_CONTROL)&0x8000)!=0;
+        const bool alt=(GetKeyState(VK_MENU)&0x8000)!=0;
+        const bool shift=(GetKeyState(VK_SHIFT)&0x8000)!=0;
+        if(key && down && !(l&(1LL<<30)) && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)) {
+            // 聚焦态：Tab 返回游戏（旁观态）；Ctrl+E 应用并自动返回游戏；Ctrl+P 还原并自动返回游戏。
+            if(w==VK_TAB && !ctrl && !alt && !shift) {
+                view.DemoteToPassive();
+                releaseUntil=GetTickCount64()+80;
+                swallowed[w&255]=true;
+                ImGui::GetIO().ClearInputKeys();
+                UpdateInputCapture(GetTickCount64());
+                return 0;
+            }
+            if(ctrl && !alt && w=='E') {
+                view.RequestQuickApply(true);
+                releaseUntil=GetTickCount64()+80;
+                swallowed[w&255]=true;
+                ImGui::GetIO().ClearInputKeys();
+                UpdateInputCapture(GetTickCount64());
+                return 0;
+            }
+            if(ctrl && !alt && w=='P') {
+                view.RequestQuickRestore(true);
+                releaseUntil=GetTickCount64()+80;
+                swallowed[w&255]=true;
+                ImGui::GetIO().ClearInputKeys();
+                UpdateInputCapture(GetTickCount64());
+                return 0;
+            }
+            if(w==VK_ESCAPE) {
+                if(view.IsAutoOpened()) {
+                    view.DemoteToPassive();
+                    releaseUntil=GetTickCount64()+80;
+                } else {
+                    view.open=false;
+                    view.OnUserClosed();
+                    releaseUntil=GetTickCount64()+120;
+                }
+                swallowed[w&255]=true;
+                ImGui::GetIO().ClearInputKeys();
+                UpdateInputCapture(GetTickCount64());
+                return 0;
+            }
+        }
+        // 参照 DivaInGameSearch：在“选择舞台”页且未处于 IME 组词/弹窗时，
+        // 直接在宿主层拦截 ↑/↓/PgUp/PgDn 转给舞台列表，不喂给 ImGui，确保光标始终留在搜索框内、不跳焦点框。
+        if(key && !composing && view.IsStagesTab() && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)
+           && (w==VK_UP || w==VK_DOWN || w==VK_PRIOR || w==VK_NEXT)) {
+            if(down) {
+                const int repeats=std::max(1,static_cast<int>(l&0xFFFF));
+                if(w==VK_UP) view.QueueListMove(-repeats);
+                else if(w==VK_DOWN) view.QueueListMove(repeats);
+                else if(w==VK_PRIOR) view.QueueListMove(-10*repeats);
+                else if(w==VK_NEXT) view.QueueListMove(10*repeats);
+                swallowed[w&255]=true;
+            } else {
+                swallowed[w&255]=false;
+            }
             return 0;
         }
         if(key && down && w!=VK_PROCESSKEY) swallowed[w&255]=true;

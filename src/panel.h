@@ -46,9 +46,12 @@ public:
     // 数据来源；离线预览程序注入假数据。
     std::function<std::shared_ptr<const StageCatalog>()> readCatalog;
     std::function<SongSelectState()> readSongSelect;
+    std::function<ActiveSlotInfo()> readActiveSlot;
+    std::function<fs::path()> readCloudPath;
     std::function<PreviewImage(int32_t)> peekPreview;
     std::function<LastSwap()> readLastSwap;
     std::function<RuntimeStatus()> readStatus;
+    std::function<SwapSettings()> loadSettings;
     std::function<bool(const SwapSettings&)> saveSettings;
     std::function<void(const std::string&)> diagnostic;
 
@@ -59,8 +62,14 @@ public:
     void Draw();
     // 切换面板操作的歌曲（预选其当前设置）。
     void SetSourceSong(int32_t pvId);
-    // 宿主在热键 / 关闭时调用：旁观转完整接管、用户主动关闭自动弹出的面板。
+    // 宿主在热键 / 关闭时调用：旁观转完整接管、退回旁观、快捷应用/还原、用户主动关闭。
     void Promote();
+    void DemoteToPassive();
+    bool IsAutoOpened() const { return autoOpened_; }
+    void RequestQuickApply(bool demoteAfter);
+    void RequestQuickRestore(bool demoteAfter);
+    void QueueListMove(int delta) { pendingMove_+=delta; }
+    bool IsStagesTab() const { return tab_==0; }
     void OnUserClosed();
     int32_t SourceSong() const { return sourcePv_; }
     // 供离线预览：模拟选中某个舞台、输入检索词、切换页签。
@@ -80,6 +89,7 @@ private:
     void DrawConfiguredTab(const StageCatalog* cat);
     void DrawOptionsTab();
     void RefreshResults(const StageCatalog* cat);
+    void SyncSelectionForTarget();
     void Apply(const StageCatalog* cat,int32_t stage);
     void Restore();
     bool Save();
@@ -87,6 +97,8 @@ private:
 
     int32_t sourcePv_=-1;
     bool follow_=true;
+    ActiveSlotInfo activeSlot_{};
+    bool bindToSlot_=false;
     int tab_=0;
     int32_t selectedStage_=-1;
     int32_t hoveredStage_=-1;
@@ -109,6 +121,11 @@ private:
     bool autoOpened_=false;     // 当前面板由确认窗口自动打开
     bool autoDismissed_=false;  // 本次确认窗口内用户已关闭，不再自动打开
     bool lastConfirming_=false;
+    bool pendingQuickApply_=false;
+    bool pendingQuickRestore_=false;
+    bool pendingDemoteAfter_=false;
+    bool clearImGuiFocus_=false;
+    int pendingMove_=0;
 };
 
 }

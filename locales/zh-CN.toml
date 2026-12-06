@@ -3,7 +3,8 @@
 [app]
 title = "舞台替换"
 hotkey_hint = "{hotkey} 开关面板"
-passive_hint = "自动弹出：游戏照常操作，按 {hotkey} 或点搜索框输入"
+passive_hint = "游戏控制中 · Tab 聚焦面板"
+focused_hint = "面板聚焦中 · Ctrl+E 应用 / Tab 返回游戏"
 
 [tab]
 stages = "选择舞台"
@@ -93,7 +94,17 @@ theme = "界面主题"
 theme_pearl = "珍珠白"
 theme_classic = "经典深色"
 hotkey = "面板热键：{hotkey}（可在 settings.ini 的 hotkey 修改）"
+cloud_save = "云存档映射：{path}"
+cloud_pending = "云存档映射：等待游戏初始化存档目录…"
 apply_note = "以上设置在下一次进入 PV 时生效。镜头、角色道具与角色特效始终保留。"
+
+[slot]
+shared = "全曲 {letter}"
+song = "单曲 {index}"
+song_all = "整首通用"
+bind_checkbox = "仅绑定到当前槽位（{slot}）"
+bind_hint = "勾选后仅在当前服装槽位生效，切换槽位时自动跟随切换舞台。"
+active_setting = "当前（{slot}）：{mode} → {stage}"
 
 [catalog]
 loading = "正在读取歌曲与舞台…"

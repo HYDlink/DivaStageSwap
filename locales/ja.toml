@@ -2,8 +2,9 @@
 
 [app]
 title = "ステージ差し替え"
-hotkey_hint = "{hotkey} でパネルを開閉"
-passive_hint = "自動表示中：ゲーム操作はそのまま。{hotkey} か検索欄クリックで入力"
+hotkey_hint = "{hotkey} でパネル開閉"
+passive_hint = "ゲーム操作中 · Tab でパネル操作へ"
+focused_hint = "パネル操作中 · Ctrl+E 適用 / Tab ゲームへ戻る"
 
 [tab]
 stages = "ステージ選択"
@@ -93,7 +94,17 @@ theme = "テーマ"
 theme_pearl = "パール"
 theme_classic = "クラシック（ダーク）"
 hotkey = "パネルのホットキー：{hotkey}（settings.ini の hotkey で変更）"
+cloud_save = "クラウド同期先：{path}"
+cloud_pending = "クラウド同期先：セーブフォルダ待機中…"
 apply_note = "これらの設定は次に PV を始めたときに反映されます。カメラ、キャラクターのアイテムとエフェクトは常に残ります。"
+
+[slot]
+shared = "共通 {letter}"
+song = "曲別 {index}"
+song_all = "曲全体"
+bind_checkbox = "現在のスロットのみに紐付け（{slot}）"
+bind_hint = "オンにすると現在のモジュールスロットのみに適用され、スロット切替に連動します。"
+active_setting = "現在（{slot}）：{mode} → {stage}"
 
 [catalog]
 loading = "楽曲とステージを読み込み中…"

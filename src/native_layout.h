@@ -60,6 +60,13 @@ constexpr uintptr_t kPvSelectorSwitch=0xCC5EF18;// [QS] 指向 PVSelectorSwitch 
 constexpr uintptr_t kGetInputState=0x2AC970;    // [NC] void*(int player)
 constexpr uintptr_t kGetLanguageDirectory=0x2C8D30;     // [自拟] const char*()
 constexpr uintptr_t kGetLanguageDirectoryCall=0x239835; // [自拟] call 0x2C8D30 校验指令（E8 F6 F4 08 00）
+// ---- 存档目录与原生服装槽位（与 DivaExtraModuleSets 共用已核查地址） ----
+constexpr uintptr_t kGetSaveData=0x1D6510;              // [NC] uintptr_t()
+constexpr uintptr_t kSaveDirString=0xDA2000;            // [自拟] MSVC std::string，当前 Steam 存档目录
+}
+
+namespace save_offsets {
+constexpr uintptr_t kScope=0x169410;                    // [自拟] int32_t 当前服装范围（0..2 共通 A/B/C，3 单曲 1）
 }
 
 // pv_db（[自拟]，由 pv_db 解析器 0x4B1xxx 与难度查询 0x4BCA30 反汇编核对）。

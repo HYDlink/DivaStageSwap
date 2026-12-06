@@ -37,6 +37,7 @@ struct Host {
     std::recursive_mutex mutex;
     std::atomic<bool> captures{false};
     bool initialized=false;
+    bool composing=false;
     bool preview=false;
     uint64_t releaseUntil=0;
 

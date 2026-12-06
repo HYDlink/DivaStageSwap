@@ -1,5 +1,6 @@
 #include "native_hooks.h"
 #include "native_layout.h"
+#include "utf8_util.h"
 #include <Windows.h>
 #include <detours.h>
 #include <intrin.h>
@@ -71,8 +72,12 @@ struct Session {
 struct State {
     fs::path home;
     fs::path settingsPath;
+    fs::path cloudPath;
     fs::file_time_type settingsTime{};
+    fs::file_time_type cloudTime{};
+    bool cloudMigrated=false;
     SwapSettings settings;
+    std::mutex settingsMutex;
     LogFn log;
     uintptr_t base=0;
     RuntimeStatus status;
@@ -378,13 +383,101 @@ int32_t FindStageIndex(const std::string& name) {
     return -1;
 }
 
+uintptr_t CallGetSaveDataSafe(uintptr_t base) {
+    using GetSaveDataFn=uintptr_t(__fastcall*)();
+    __try {
+        return reinterpret_cast<GetSaveDataFn>(base+nl::rva::kGetSaveData)();
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+bool ReadNativeScopeSafe(uintptr_t save,int32_t* outScope) {
+    __try {
+        if(!save || !outScope) return false;
+        *outScope=At<int32_t>(save+nl::save_offsets::kScope);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+std::string ReadGameSaveDirectory() {
+    const auto base=S().base;
+    if(!base || !S().status.buildSupported) return {};
+    return ReadGameString(base+nl::rva::kSaveDirString);
+}
+
+fs::path ResolveCloudSavePathLocked() {
+    auto& st=S();
+    if(!st.cloudPath.empty()) return st.cloudPath;
+    const std::string dir=ReadGameSaveDirectory();
+    if(!dir.empty()) {
+        st.cloudPath=fs::path(diva::Wide(dir))/L"DivaStageSwap.ini";
+        return st.cloudPath;
+    }
+    // 备选回退：仅当 %APPDATA%\SEGA\Project DIVA MEGA39's\Steam 下存在唯一账户目录时使用。
+    wchar_t* appdata=nullptr;
+    size_t appdataLen=0;
+    if(_wdupenv_s(&appdata,&appdataLen,L"APPDATA")==0 && appdata) {
+        const fs::path steamRoot=fs::path(appdata)/L"SEGA"/L"Project DIVA MEGA39's"/L"Steam";
+        free(appdata);
+        std::error_code ec;
+        if(fs::exists(steamRoot,ec)) {
+            std::vector<fs::path> dirs;
+            for(const auto& entry:fs::directory_iterator(steamRoot,ec)) {
+                if(entry.is_directory(ec)) dirs.push_back(entry.path());
+            }
+            if(dirs.size()==1) {
+                st.cloudPath=dirs.front()/L"DivaStageSwap.ini";
+                return st.cloudPath;
+            }
+        }
+    }
+    return {};
+}
+
+void EnsureCloudMigratedLocked() {
+    auto& st=S();
+    if(st.cloudMigrated) return;
+    const fs::path cloud=ResolveCloudSavePathLocked();
+    if(cloud.empty()) return;
+    st.cloudMigrated=true;
+    std::error_code ec;
+    if(fs::exists(cloud,ec)) {
+        st.cloudTime=fs::last_write_time(cloud,ec);
+        st.settings=LoadCombinedSettings(st.settingsPath,cloud);
+        Log("已关联 Steam 云存档映射文件："+diva::Utf8(cloud.wstring())+"，"+FormatSettings(st.settings));
+        return;
+    }
+    const SwapSettings local=LoadSettings(st.settingsPath);
+    if(HasAnyMappings(local)) {
+        if(SaveCloudMappings(cloud,local)) {
+            st.cloudTime=fs::last_write_time(cloud,ec);
+            Log("已自动将本地 settings.ini 舞台映射迁移至 Steam 云存档："+diva::Utf8(cloud.wstring()));
+        } else {
+            Log("警告：迁移舞台映射至云存档失败："+diva::Utf8(cloud.wstring()));
+        }
+    }
+}
+
 void ReloadSettingsIfChanged() {
     auto& st=S();
-    std::error_code ec;
-    const auto time=fs::last_write_time(st.settingsPath,ec);
-    if(ec || time==st.settingsTime) return;
-    st.settingsTime=time;
-    st.settings=LoadSettings(st.settingsPath);
+    std::lock_guard lock(st.settingsMutex);
+    EnsureCloudMigratedLocked();
+    std::error_code ecLocal,ecCloud;
+    const auto localTime=fs::last_write_time(st.settingsPath,ecLocal);
+    const bool localChanged=!ecLocal && localTime!=st.settingsTime;
+    bool cloudChanged=false;
+    fs::file_time_type cloudTime{};
+    if(!st.cloudPath.empty()) {
+        cloudTime=fs::last_write_time(st.cloudPath,ecCloud);
+        cloudChanged=!ecCloud && cloudTime!=st.cloudTime;
+    }
+    if(!localChanged && !cloudChanged) return;
+    if(localChanged) st.settingsTime=localTime;
+    if(cloudChanged) st.cloudTime=cloudTime;
+    st.settings=LoadCombinedSettings(st.settingsPath,st.cloudPath);
     Log("已重新读取设置："+FormatSettings(st.settings));
 }
 
@@ -433,7 +526,8 @@ void PrepareSwapImpl(RawVecI32* indices) {
     const uintptr_t pvGame=reinterpret_cast<uintptr_t>(indices)-nl::pv_game::kStageIndices;
     const uintptr_t pvEntry=At<uintptr_t>(pvGame+nl::pv_game::kPvEntry);
     const int32_t pvId=pvEntry ? At<int32_t>(pvEntry) : -1;
-    const ResolvedTarget resolved=ResolveTarget(st.settings,pvId);
+    const ActiveSlotInfo activeSlot=ReadActiveSlot();
+    const ResolvedTarget resolved=ResolveTarget(st.settings,pvId,activeSlot.slot);
     const std::string& targetName=resolved.stage;
     if(targetName.empty()) {
         RecordLast(pvId,{},0,0,resolved.scope,"未配置");
@@ -499,9 +593,13 @@ void PrepareSwapImpl(RawVecI32* indices) {
     RecordLast(pvId,targetName,static_cast<int>(replacedCount),static_cast<int>(fieldCount),resolved.scope,{});
     std::string extra;
     if(!plan.propObjsetStages.empty()) extra+=" 保留原舞台道具对象集="+JoinStages(plan.propObjsetStages);
+    std::string sourceTag=resolved.fromSong?"(单曲设置)":"(全局)";
+    if(resolved.fromSlot && resolved.matchedSlot.IsValid()) {
+        sourceTag=(resolved.fromSong?"(单曲+槽位:":"(全局槽位:")+FormatSlotKey(resolved.matchedSlot)+")";
+    }
     Log("PV"+std::to_string(pvId)+" 舞台替换：目标="+std::to_string(target)+"("+targetName+")"
         +" 替换field="+std::to_string(replacedCount)+"/"+std::to_string(fieldCount)
-        +" 范围="+ScopeName(resolved.scope)+(resolved.fromSong?"(单曲设置)":"(全局)")
+        +" 范围="+ScopeName(resolved.scope)+sourceTag
         +" 原舞台="+JoinStages(plan.replacedStages)
         +" 预加载 "+JoinStages(req.loadIndices)+" -> "+JoinStages(plan.loadIndices)
         +extra
@@ -666,12 +764,14 @@ bool CheckSite(const char* name,uintptr_t address,const std::vector<uint8_t>& ex
 
 void InitRuntime(const fs::path& modHome,LogFn log) {
     auto& st=S();
+    std::lock_guard lock(st.settingsMutex);
     st.home=modHome;
     st.settingsPath=modHome/"settings.ini";
     st.log=std::move(log);
     std::error_code ec;
     st.settingsTime=fs::last_write_time(st.settingsPath,ec);
     st.settings=LoadSettings(st.settingsPath);
+    EnsureCloudMigratedLocked();
     Log("DivaStageSwap 初始化，设置："+FormatSettings(st.settings));
 }
 
@@ -758,5 +858,64 @@ LastSwap GetLastSwap() {
 }
 
 void SetInputCapture(bool capture) { S().inputCapture.store(capture,std::memory_order_relaxed); }
+
+ActiveSlotInfo ReadActiveSlot() {
+    // 1. 优先探测 DivaExtraModuleSets.dll 导出的当前活跃槽位（支持 A–Z / 1–10）。
+    using DemsGetActiveSlotFn=int(__cdecl*)(int*,int*,int*,int*);
+    if(HMODULE dems=GetModuleHandleW(L"DivaExtraModuleSets.dll")) {
+        if(auto fn=reinterpret_cast<DemsGetActiveSlotFn>(GetProcAddress(dems,"DemsGetActiveSlot"))) {
+            int kind=0,index=0,pvId=0,enabled=0;
+            if(fn(&kind,&index,&pvId,&enabled)==1) {
+                SlotRef slot{kind==1?SlotKind::Song:SlotKind::Shared,index};
+                if(slot.IsValid()) {
+                    return ActiveSlotInfo{slot,enabled!=0,true};
+                }
+            }
+        }
+    }
+    // 2. 回退读取游戏原生存档中的当前套装范围（0..2 共通 A/B/C，3 单曲 1）。
+    const auto& st=S();
+    if(st.base && st.status.buildSupported) {
+        const uintptr_t save=CallGetSaveDataSafe(st.base);
+        int32_t scope=-1;
+        if(save && ReadNativeScopeSafe(save,&scope)) {
+            if(scope>=0 && scope<=2) return ActiveSlotInfo{SlotRef{SlotKind::Shared,scope},false,true};
+            if(scope==3) return ActiveSlotInfo{SlotRef{SlotKind::Song,0},false,true};
+        }
+    }
+    return {};
+}
+
+fs::path ResolveCloudSavePath() {
+    std::lock_guard lock(S().settingsMutex);
+    return ResolveCloudSavePathLocked();
+}
+
+SwapSettings LoadCurrentSettings() {
+    ReloadSettingsIfChanged();
+    std::lock_guard lock(S().settingsMutex);
+    return S().settings;
+}
+
+bool SaveCurrentSettings(const SwapSettings& settings) {
+    auto& st=S();
+    std::lock_guard lock(st.settingsMutex);
+    const fs::path cloud=ResolveCloudSavePathLocked();
+    bool ok=true;
+    if(!cloud.empty()) {
+        ok&=SaveCloudMappings(cloud,settings);
+        // 本地 settings.ini 同步写回，保留本地偏好并在无云存档环境兜底。
+        ok&=SaveSettings(st.settingsPath,settings);
+        std::error_code ec;
+        st.cloudTime=fs::last_write_time(cloud,ec);
+        st.settingsTime=fs::last_write_time(st.settingsPath,ec);
+    } else {
+        ok=SaveSettings(st.settingsPath,settings);
+        std::error_code ec;
+        st.settingsTime=fs::last_write_time(st.settingsPath,ec);
+    }
+    if(ok) st.settings=settings;
+    return ok;
+}
 
 }

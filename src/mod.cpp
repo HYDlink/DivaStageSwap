@@ -6,7 +6,9 @@
 #include <Windows.h>
 #include <d3d11.h>
 #include <dxgi.h>
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <mutex>
 
@@ -63,10 +65,13 @@ __declspec(dllexport) void Init() {
     v.diagnostic=Log;
     v.readCatalog=[] { return ss::Catalog().Snapshot(); };
     v.readSongSelect=[] { return ss::Catalog().ReadSongSelect(); };
+    v.readActiveSlot=[] { return ss::ReadActiveSlot(); };
+    v.readCloudPath=[] { return ss::ResolveCloudSavePath(); };
     v.peekPreview=[](int32_t pv) { auto& h=ss::App(); return h.previewCache.Peek(h.device,pv); };
     v.readLastSwap=[] { return ss::GetLastSwap(); };
     v.readStatus=[] { return ss::GetRuntimeStatus(); };
-    v.saveSettings=[](const ss::SwapSettings& s) { return ss::SaveSettings(g_home/"settings.ini",s); };
+    v.loadSettings=[] { return ss::LoadCurrentSettings(); };
+    v.saveSettings=[](const ss::SwapSettings& s) { return ss::SaveCurrentSettings(s); };
     v.onFirstOpen=[] { SyncGameLanguageOnce(); };
     v.onOpen=[] {
         // 打开时重读 settings.ini，吸收手动编辑；保留当前歌曲。
@@ -117,5 +122,40 @@ __declspec(dllexport) void OnFrame(IDXGISwapChain* chain) {
 
 __declspec(dllexport) void OnResize(IDXGISwapChain* chain) {
     (void)chain;
+}
+
+// 供同进程 Mod（如 DivaExtraModuleSets）弱耦合查询某曲+某槽位当前绑定的舞台显示名。
+// slotKind: 0=全曲设定(A-Z), 1=曲目单独设定(1-10)；slotIndex: 0-based。
+// 返回 1 表示有替换舞台并写入 outBuf（UTF-8），0 表示无替换。
+__declspec(dllexport) int StageSwapQuerySlotStage(
+    int pvId,int slotKind,int slotIndex,
+    char* outBuf,int bufSize,int* outIsSlotSpecific) {
+    if(!outBuf || bufSize<=1) return 0;
+    outBuf[0]='\0';
+    if(outIsSlotSpecific) *outIsSlotSpecific=0;
+    ss::SlotRef slot{slotKind==1?ss::SlotKind::Song:ss::SlotKind::Shared,slotIndex};
+    if(!slot.IsValid()) slot=ss::SlotRef{};
+    const ss::SwapSettings settings=ss::LoadCurrentSettings();
+    const ss::ResolvedTarget target=ss::ResolveTarget(settings,pvId,slot);
+    if(target.stage.empty()) return 0;
+    if(outIsSlotSpecific) *outIsSlotSpecific=target.fromSlot?1:0;
+
+    std::string display=target.stage;
+    if(const auto cat=ss::Catalog().Snapshot();cat && cat->ready) {
+        if(const auto* st=cat->FindStageByName(target.stage)) {
+            if(st->ownerPv>0) {
+                if(const auto* song=cat->FindSong(st->ownerPv)) {
+                    const std::string title=(diva::PrefersEnglishTitles() && !song->english.empty())
+                        ?song->english:(!song->name.empty()?song->name:("PV"+std::to_string(st->ownerPv)));
+                    display=st->sceneNumber>0?(title+" · "+std::to_string(st->sceneNumber)):title;
+                }
+            }
+            if(!st->variant.empty()) display+=" ("+st->variant+")";
+        }
+    }
+    const size_t n=std::min(display.size(),static_cast<size_t>(bufSize-1));
+    std::memcpy(outBuf,display.data(),n);
+    outBuf[n]='\0';
+    return 1;
 }
 }

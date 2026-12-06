@@ -151,6 +151,39 @@ int main() {
         s.enabled=false;
         CHECK(ResolveTargetStage(s,45).empty());
     }
+    // 槽位绑定优先级与云存档映射往返
+    {
+        auto s=ParseSettings(
+            "enabled = true\n"
+            "target_stage = STGNS001\n"
+            "shared.D = STGPV239S01,main\n"
+            "pv.28 = STGPV624S01,all\n"
+            "pv.28.song.2 = STGD2PV037S01_SNOW,main\n"
+            "pv.28.shared.D = none\n");
+        CHECK(CountConfiguredOverrides(s)==4);
+        // 1. 单曲+当前槽位专属优先于单曲通用
+        auto r1=ResolveTarget(s,28,SlotRef{SlotKind::Song,1});
+        CHECK(r1.stage=="STGD2PV037S01_SNOW" && r1.scope==SwapScope::Main && r1.fromSong && r1.fromSlot);
+        // 2. 单曲+槽位设为 none 明确恢复原舞台
+        auto r2=ResolveTarget(s,28,SlotRef{SlotKind::Shared,3});
+        CHECK(r2.stage.empty() && r2.fromSong && r2.fromSlot);
+        // 3. 单曲其他槽位回落单曲通用
+        auto r3=ResolveTarget(s,28,SlotRef{SlotKind::Song,0});
+        CHECK(r3.stage=="STGPV624S01" && r3.fromSong && !r3.fromSlot);
+        // 4. 无单曲设置的歌曲命中全局全曲槽位 D
+        auto r4=ResolveTarget(s,99,SlotRef{SlotKind::Shared,3});
+        CHECK(r4.stage=="STGPV239S01" && r4.scope==SwapScope::Main && !r4.fromSong && r4.fromSlot);
+        // 5. 其他槽位回落全局目标
+        auto r5=ResolveTarget(s,99,SlotRef{SlotKind::Shared,0});
+        CHECK(r5.stage=="STGNS001" && !r5.fromSong && !r5.fromSlot);
+        // 6. 云存档映射文本往返无损
+        const std::string cloudText=FormatMappingsText(s);
+        const auto s2=ParseSettings(cloudText);
+        CHECK(s2.targetStage==s.targetStage);
+        CHECK(s2.perPv==s.perPv);
+        CHECK(s2.perPvSlot==s.perPvSlot);
+        CHECK(s2.perSharedSlot==s.perSharedSlot);
+    }
     if(g_failed) { std::printf("共 %d 项失败\n",g_failed); return 1; }
     std::printf("全部通过\n");
     return 0;

@@ -98,6 +98,14 @@ ImU32 U32(const ImVec4& v) { return ImGui::ColorConvertFloat4ToU32(v); }
 bool Segment(const char* label,bool selected,float width) {
     return ThemedTabButton(label,selected,{std::max(width,ImGui::CalcTextSize(label,nullptr,true).x+28.0f),ImGui::GetFrameHeight()+6.0f});
 }
+
+std::string SlotLabel(SlotRef slot) {
+    if(slot.kind==SlotKind::Song && slot.index>=0 && slot.index<10)
+        return Trf(Tx::slot_song,{{"index",std::to_string(slot.index+1)}});
+    if(slot.kind==SlotKind::Shared && slot.index>=0 && slot.index<26)
+        return Trf(Tx::slot_shared,{{"letter",std::string(1,static_cast<char>('A'+slot.index))}});
+    return Tr(Tx::slot_song_all);
+}
 }
 
 void SetupStyle(float size) {
@@ -141,7 +149,7 @@ void SetupStyle(float size) {
 }
 
 void Panel::ReloadSettings() {
-    settings=LoadSettings(home/"settings.ini");
+    settings=loadSettings?loadSettings():LoadSettings(home/"settings.ini");
     hotkey=ParseHotkey(settings.hotkey);
     if(!hotkey.valid) hotkey=ParseHotkey("F7");
     uiOutputMode=settings.uiColorOutput;
@@ -165,15 +173,33 @@ bool Panel::Save() {
     return saveSettings && saveSettings(settings);
 }
 
-void Panel::SetSourceSong(int32_t pvId) {
-    sourcePv_=pvId;
+void Panel::SyncSelectionForTarget() {
     selectedStage_=-1;
     pendingScope_=settings.scope;
-    if(const auto it=settings.perPv.find(pvId);it!=settings.perPv.end()) {
-        if(it->second.scope) pendingScope_=*it->second.scope;
-        if(readCatalog) if(const auto cat=readCatalog()) if(const auto* st=cat->FindStageByName(it->second.stage)) selectedStage_=st->index;
+    if(sourcePv_<=0) return;
+    const PvOverride* ov=nullptr;
+    if(bindToSlot_ && activeSlot_.valid && activeSlot_.slot.IsValid()) {
+        if(const auto it=settings.perPvSlot.find(PvSlotKey{sourcePv_,activeSlot_.slot});it!=settings.perPvSlot.end())
+            ov=&it->second;
+    } else {
+        if(const auto it=settings.perPv.find(sourcePv_);it!=settings.perPv.end())
+            ov=&it->second;
+    }
+    if(ov) {
+        if(ov->scope) pendingScope_=*ov->scope;
+        if(readCatalog) if(const auto cat=readCatalog()) if(const auto* st=cat->FindStageByName(ov->stage)) selectedStage_=st->index;
     }
     scrollToSelected_=true;
+}
+
+void Panel::SetSourceSong(int32_t pvId) {
+    sourcePv_=pvId;
+    if(activeSlot_.valid && activeSlot_.slot.IsValid()) {
+        bindToSlot_=settings.perPvSlot.contains(PvSlotKey{pvId,activeSlot_.slot});
+    } else {
+        bindToSlot_=false;
+    }
+    SyncSelectionForTarget();
     status_.clear();
 }
 
@@ -181,39 +207,82 @@ void Panel::Apply(const StageCatalog* cat,int32_t stage) {
     if(sourcePv_<=0) { SetStatus(Tr(Tx::action_need_song),true); return; }
     const auto* st=cat?cat->FindStage(stage):nullptr;
     if(!st) { SetStatus(Tr(Tx::action_select_first),true); return; }
-    settings.perPv[sourcePv_]=PvOverride{st->name,pendingScope_};
+    const bool useSlot=bindToSlot_ && activeSlot_.valid && activeSlot_.slot.IsValid();
+    if(useSlot) {
+        settings.perPvSlot[PvSlotKey{sourcePv_,activeSlot_.slot}]=PvOverride{st->name,pendingScope_};
+    } else {
+        settings.perPv[sourcePv_]=PvOverride{st->name,pendingScope_};
+    }
     const bool ok=Save();
     SetStatus(Tr(ok?Tx::action_saved:Tx::action_save_failed),!ok);
-    if(diagnostic) diagnostic("面板：PV"+std::to_string(sourcePv_)+" -> "+st->name+"（"+ScopeName(pendingScope_)+"）"+(ok?" 已保存":" 保存失败"));
+    if(diagnostic) {
+        const std::string slotInfo=useSlot?(" ["+FormatSlotKey(activeSlot_.slot)+"]"):std::string();
+        diagnostic("面板：PV"+std::to_string(sourcePv_)+slotInfo+" -> "+st->name+"（"+ScopeName(pendingScope_)+"）"+(ok?" 已保存":" 保存失败"));
+    }
 }
 
 void Panel::Restore() {
     if(sourcePv_<=0) { SetStatus(Tr(Tx::action_need_song),true); return; }
-    // 有全局目标时写 none 才能让本曲保持原样，否则直接删除单曲设置。
-    if(!IsKeepOriginal(settings.targetStage)) settings.perPv[sourcePv_]=PvOverride{"none",std::nullopt};
-    else settings.perPv.erase(sourcePv_);
+    const bool useSlot=bindToSlot_ && activeSlot_.valid && activeSlot_.slot.IsValid();
+    if(useSlot) {
+        const PvSlotKey key{sourcePv_,activeSlot_.slot};
+        if(settings.perPvSlot.contains(key)) {
+            settings.perPvSlot.erase(key);
+        } else if(!ResolveTarget(settings,sourcePv_,SlotRef{}).stage.empty()) {
+            // 本曲通用或全局设置了舞台，但用户要求该槽位恢复原舞台，则写入 none 覆盖。
+            settings.perPvSlot[key]=PvOverride{"none",std::nullopt};
+        }
+    } else {
+        // 有全局目标时写 none 才能让本曲保持原样，否则直接删除单曲设置。
+        if(!IsKeepOriginal(settings.targetStage)) settings.perPv[sourcePv_]=PvOverride{"none",std::nullopt};
+        else settings.perPv.erase(sourcePv_);
+    }
     selectedStage_=-1;
     const bool ok=Save();
     SetStatus(Tr(ok?Tx::action_restored:Tx::action_save_failed),!ok);
-    if(diagnostic) diagnostic("面板：PV"+std::to_string(sourcePv_)+" 恢复原舞台"+(ok?" 已保存":" 保存失败"));
+    if(diagnostic) {
+        const std::string slotInfo=useSlot?(" ["+FormatSlotKey(activeSlot_.slot)+"]"):std::string();
+        diagnostic("面板：PV"+std::to_string(sourcePv_)+slotInfo+" 恢复原舞台"+(ok?" 已保存":" 保存失败"));
+    }
 }
 
 bool Panel::ShouldDrawBadge() {
     if(open || !settings.showBadge || !settings.enabled || !readSongSelect) return false;
     const auto sel=readSongSelect();
     if(!sel.inSongSelect) return false;
-    return !ResolveTarget(settings,sel.pvId).stage.empty();
+    const ActiveSlotInfo slot=readActiveSlot?readActiveSlot():ActiveSlotInfo{};
+    return !ResolveTarget(settings,sel.pvId,slot.slot).stage.empty();
 }
 
 void Panel::Promote() {
     passive=false;
     focusSearch_=true;
+    clearImGuiFocus_=false;
+}
+
+void Panel::DemoteToPassive() {
+    passive=true;
+    focusSearch_=false;
+    passiveTextInput=false;
+    clearImGuiFocus_=true;
+}
+
+void Panel::RequestQuickApply(bool demoteAfter) {
+    pendingQuickApply_=true;
+    pendingDemoteAfter_=demoteAfter;
+}
+
+void Panel::RequestQuickRestore(bool demoteAfter) {
+    pendingQuickRestore_=true;
+    pendingDemoteAfter_=demoteAfter;
 }
 
 void Panel::OnUserClosed() {
     if(autoOpened_ && lastConfirming_) autoDismissed_=true;
     autoOpened_=false;
     passive=false;
+    pendingQuickApply_=false;
+    pendingQuickRestore_=false;
 }
 
 bool Panel::WantsFrame() {
@@ -227,7 +296,18 @@ void Panel::Draw() {
     const auto catalog=readCatalog?readCatalog():nullptr;
     const StageCatalog* cat=catalog.get();
     const SongSelectState sel=readSongSelect?readSongSelect():SongSelectState{};
+    const ActiveSlotInfo newSlot=readActiveSlot?readActiveSlot():ActiveSlotInfo{};
+    const bool slotChanged=(newSlot.valid!=activeSlot_.valid || newSlot.slot!=activeSlot_.slot);
+    activeSlot_=newSlot;
     if(follow_ && (sel.inSongSelect || sel.confirming) && sel.pvId>0 && sel.pvId!=sourcePv_) SetSourceSong(sel.pvId);
+    else if(slotChanged && sourcePv_>0) {
+        if(activeSlot_.valid && activeSlot_.slot.IsValid()) {
+            bindToSlot_=settings.perPvSlot.contains(PvSlotKey{sourcePv_,activeSlot_.slot});
+        } else {
+            bindToSlot_=false;
+        }
+        SyncSelectionForTarget();
+    }
     // 确认窗口：进入时自动以旁观模式打开，离开时收起自动打开的面板。
     if(sel.confirming && !lastConfirming_) autoDismissed_=false;
     if(sel.confirming && settings.autoOpenOnConfirm && !open && !autoDismissed_) {
@@ -263,9 +343,10 @@ void Panel::Draw() {
 }
 
 void Panel::DrawBadge(const SongSelectState& sel,const StageCatalog* cat) {
-    const auto target=ResolveTarget(settings,sel.pvId);
+    const auto target=ResolveTarget(settings,sel.pvId,activeSlot_.slot);
     std::string stage=target.stage;
     if(cat) if(const auto* st=cat->FindStageByName(target.stage)) stage=StageTitle(cat,*st);
+    if(target.fromSlot && target.matchedSlot.IsValid()) stage+=" ["+SlotLabel(target.matchedSlot)+"]";
     const std::string text=Trf(Tx::badge_text,{{"stage",stage}})+"  ["+FormatHotkey(hotkey)+"]";
     const auto& io=ImGui::GetIO();
     const ImVec2 ts=ImGui::CalcTextSize(text.c_str());
@@ -293,6 +374,29 @@ void Panel::DrawWindow(const StageCatalog* cat,const SongSelectState& sel) {
         if(firstFrame_ && !passive) focusSearch_=true;
         firstFrame_=false;
     }
+    if(clearImGuiFocus_) {
+        ImGui::ClearActiveID();
+        clearImGuiFocus_=false;
+    }
+    if(pendingQuickApply_) {
+        pendingQuickApply_=false;
+        const bool demote=pendingDemoteAfter_;
+        pendingDemoteAfter_=false;
+        RefreshResults(cat);
+        if(selectedStage_<0 && !results_.empty()) selectedStage_=results_.front().stage;
+        Apply(cat,selectedStage_);
+        if(demote) DemoteToPassive();
+    }
+    if(pendingQuickRestore_) {
+        pendingQuickRestore_=false;
+        const bool demote=pendingDemoteAfter_;
+        pendingDemoteAfter_=false;
+        Restore();
+        if(demote) DemoteToPassive();
+    }
+
+    const bool panelFocused=(!passive || passiveTextInput);
+    ImGui::SetNextWindowBgAlpha(panelFocused?1.0f:0.84f);
     ImGui::SetNextWindowSizeConstraints({480.0f,380.0f},{io.DisplaySize.x,io.DisplaySize.y});
     std::string nameBuf;
     bool keepOpen=true;
@@ -302,25 +406,43 @@ void Panel::DrawWindow(const StageCatalog* cat,const SongSelectState& sel) {
         {
             const ImVec2 winPos=ImGui::GetWindowPos(),winSize=ImGui::GetWindowSize();
             hdrBackgroundBounds={winPos.x,winPos.y,winPos.x+winSize.x,winPos.y+winSize.y};
+            if(panelFocused) {
+                const bool pearl=CurrentUiTheme()==UiTheme::Pearl;
+                const ImU32 focusBorder=pearl?IM_COL32(0,191,203,255):IM_COL32(107,224,194,255);
+                ImGui::GetForegroundDrawList()->AddRect(winPos,{winPos.x+winSize.x,winPos.y+winSize.y},
+                    focusBorder,pearl?0.0f:12.0f,0,3.0f);
+            }
         }
         const auto status=readStatus?readStatus():RuntimeStatus{};
         // 页签
         const float overhang=ThemedTabOverhang(ImGui::GetFrameHeight()+6.0f);
         if(overhang>0) ImGui::SetCursorPosX(ImGui::GetCursorPosX()+overhang);
-        const std::string configuredLabel=Trf(Tx::tab_configured,{{"count",std::to_string(settings.perPv.size())}});
+        const std::string configuredLabel=Trf(Tx::tab_configured,{{"count",std::to_string(CountConfiguredOverrides(settings))}});
         if(Segment(L(Tr(Tx::tab_stages),"tab0").c_str(),tab_==0,120.0f)) tab_=0;
         ImGui::SameLine(0,8.0f+overhang*2);
         if(Segment(L(configuredLabel.c_str(),"tab1").c_str(),tab_==1,120.0f)) tab_=1;
         ImGui::SameLine(0,8.0f+overhang*2);
         if(Segment(L(Tr(Tx::tab_options),"tab2").c_str(),tab_==2,100.0f)) tab_=2;
         {
-            const std::string hint=passive?Trf(Tx::app_passive_hint,{{"hotkey",FormatHotkey(hotkey)}})
-                                          :Trf(Tx::app_hotkey_hint,{{"hotkey",FormatHotkey(hotkey)}});
-            ImGui::SameLine();
-            const float x=ImGui::GetWindowContentRegionMax().x-ImGui::CalcTextSize(hint.c_str()).x;
-            if(x>ImGui::GetCursorPosX()) ImGui::SetCursorPosX(x);
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(SearchSecondaryTextColor(),"%s",hint.c_str());
+            const bool pearl=CurrentUiTheme()==UiTheme::Pearl;
+            const std::string badgeText=panelFocused?std::string(Tr(Tx::app_focused_hint)):std::string(Tr(Tx::app_passive_hint));
+            const ImVec2 ts=ImGui::CalcTextSize(badgeText.c_str());
+            const float padX=10.0f,padY=3.0f;
+            const float badgeW=ts.x+padX*2.0f;
+            const float badgeH=ts.y+padY*2.0f;
+            const float right=ImGui::GetWindowPos().x+ImGui::GetWindowContentRegionMax().x;
+            const float topY=ImGui::GetItemRectMin().y+(ImGui::GetItemRectSize().y-badgeH)*0.5f;
+            const ImVec2 bMin{right-badgeW,topY};
+            const ImVec2 bMax{right,topY+badgeH};
+            const ImU32 bg=panelFocused
+                ?(pearl?IM_COL32(229,93,159,255):IM_COL32(42,126,112,255))
+                :(pearl?IM_COL32(225,234,240,255):IM_COL32(36,44,52,235));
+            const ImU32 fg=panelFocused
+                ?IM_COL32(255,255,255,255)
+                :(pearl?IM_COL32(82,107,120,255):IM_COL32(165,180,190,255));
+            auto* dl=ImGui::GetWindowDrawList();
+            dl->AddRectFilled(bMin,bMax,bg,pearl?0.0f:4.0f);
+            dl->AddText({bMin.x+padX,bMin.y+padY},fg,badgeText.c_str());
         }
         ImGui::Spacing();
 
@@ -395,18 +517,35 @@ void Panel::DrawSourceHeader(const StageCatalog* cat) {
             ImGui::TextColored(secondary,"%s",Trf(Tx::source_opening,{{"stage",StageTitle(cat,song->openingStage)}}).c_str());
         ImGui::PopTextWrapPos();
     }
-    // 当前设置
-    const auto target=ResolveTarget(settings,sourcePv_);
+    // 当前设置（含当前活跃服装槽位解析）
+    const auto target=ResolveTarget(settings,sourcePv_,activeSlot_.slot);
     std::string setting;
     if(target.stage.empty()) setting=Tr(Tx::source_setting_keep);
     else {
         const auto* st=cat->FindStageByName(target.stage);
         const std::string name=st?StageTitle(cat,*st)+"（"+st->name+"）":target.stage;
         const char* mode=Tr(target.scope==SwapScope::Main?Tx::mode_main:Tx::mode_all);
-        setting=target.fromSong?Trf(Tx::source_setting_swap,{{"mode",mode},{"stage",name}})
-                               :Trf(Tx::source_setting_global,{{"mode",mode},{"stage",name}});
+        if(target.fromSlot && target.matchedSlot.IsValid()) {
+            setting=Trf(Tx::slot_active_setting,{{"slot",SlotLabel(target.matchedSlot)},{"mode",mode},{"stage",name}});
+        } else {
+            setting=target.fromSong?Trf(Tx::source_setting_swap,{{"mode",mode},{"stage",name}})
+                                   :Trf(Tx::source_setting_global,{{"mode",mode},{"stage",name}});
+        }
     }
     ImGui::TextColored(Palette().resultText,"%s",setting.c_str());
+    if(activeSlot_.valid && activeSlot_.slot.IsValid()) {
+        const std::string slotChk=Trf(Tx::slot_bind_checkbox,{{"slot",SlotLabel(activeSlot_.slot)}});
+        if(ImGui::Checkbox(L(slotChk.c_str(),"bind_slot").c_str(),&bindToSlot_)) {
+            SyncSelectionForTarget();
+        }
+        if(ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(ImGui::GetFontSize()*24.0f);
+            ImGui::TextUnformatted(Tr(Tx::slot_bind_hint));
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    }
     if(readLastSwap) {
         const auto last=readLastSwap();
         if(last.valid && last.pvId==sourcePv_) {
@@ -561,9 +700,15 @@ void Panel::DrawModeRow(const StageCatalog* cat) {
     ImGui::SameLine(0,6.0f+overhang*2);
     segment(Tr(Tx::mode_main),"mode_main",SwapScope::Main);
     if(before!=pendingScope_ && sourcePv_>0) {
-        // 已为本曲设置舞台时，切换范围立即保存。
-        if(auto it=settings.perPv.find(sourcePv_);it!=settings.perPv.end() && !IsKeepOriginal(it->second.stage)) {
-            it->second.scope=pendingScope_;
+        // 已为当前目标设置舞台时，切换范围立即保存。
+        PvOverride* ov=nullptr;
+        if(bindToSlot_ && activeSlot_.valid && activeSlot_.slot.IsValid()) {
+            if(auto it=settings.perPvSlot.find(PvSlotKey{sourcePv_,activeSlot_.slot});it!=settings.perPvSlot.end()) ov=&it->second;
+        } else {
+            if(auto it=settings.perPv.find(sourcePv_);it!=settings.perPv.end()) ov=&it->second;
+        }
+        if(ov && !IsKeepOriginal(ov->stage)) {
+            ov->scope=pendingScope_;
             const bool ok=Save();
             SetStatus(Tr(ok?Tx::action_mode_saved:Tx::action_save_failed),!ok);
         }
@@ -586,22 +731,26 @@ void Panel::DrawSearchRow(const StageCatalog* cat) {
     if(focusSearch_) { ImGui::SetKeyboardFocusHere(); focusSearch_=false; }
     ImGui::SetNextItemWidth(searchW);
     const bool enter=ImGui::InputTextWithHint("###search",Tr(Tx::search_hint),search_,sizeof(search_),ImGuiInputTextFlags_EnterReturnsTrue);
-    const bool searchActive=ImGui::IsItemActive();
     RefreshResults(cat);
-    // 键盘：搜索框内上下键移动选择，回车应用。
-    if(searchActive && !results_.empty()) {
-        auto it=std::find_if(results_.begin(),results_.end(),[&](const StageHit& h){ return h.stage==selectedStage_; });
-        long pos=it==results_.end()?-1:static_cast<long>(it-results_.begin());
-        const long n=static_cast<long>(results_.size());
-        if(ImGui::IsKeyPressed(ImGuiKey_DownArrow)) { pos=std::min(n-1,pos+1); selectedStage_=results_[pos].stage; scrollToSelected_=true; }
-        if(ImGui::IsKeyPressed(ImGuiKey_UpArrow)) { pos=std::max(0L,pos-1); selectedStage_=results_[pos].stage; scrollToSelected_=true; }
-        if(ImGui::IsKeyPressed(ImGuiKey_PageDown)) { pos=std::min(n-1,pos+10); selectedStage_=results_[pos].stage; scrollToSelected_=true; }
-        if(ImGui::IsKeyPressed(ImGuiKey_PageUp)) { pos=std::max(0L,pos-10); selectedStage_=results_[pos].stage; scrollToSelected_=true; }
+    // 键盘：列表上下定位由宿主在 WndProc 直接拦截并入队，光标始终留在搜索框内，不触发 ImGui 控件焦点跳转。
+    if(pendingMove_!=0) {
+        const int delta=pendingMove_;
+        pendingMove_=0;
+        if(!results_.empty()) {
+            auto it=std::find_if(results_.begin(),results_.end(),[&](const StageHit& h){ return h.stage==selectedStage_; });
+            long pos=it==results_.end()?(delta>0?-1L:static_cast<long>(results_.size())):static_cast<long>(it-results_.begin());
+            const long n=static_cast<long>(results_.size());
+            pos=std::clamp(pos+delta,0L,n-1);
+            selectedStage_=results_[pos].stage;
+            scrollToSelected_=true;
+        }
     }
     if(enter) {
         if(selectedStage_<0 && !results_.empty()) selectedStage_=results_.front().stage;
         Apply(cat,selectedStage_);
-        focusSearch_=true;
+        // 回车应用后立刻释放搜索框焦点并退回旁观态，避免 passiveTextInput 持续为 true 锁死游戏输入。
+        ImGui::ClearActiveID();
+        DemoteToPassive();
     }
     const float overhang=ThemedTabOverhang(ImGui::GetFrameHeight()+6.0f);
     if(overhang>0) ImGui::SetCursorPosX(ImGui::GetCursorPosX()+overhang);
@@ -644,8 +793,13 @@ void Panel::DrawResults(const StageCatalog* cat,float height) {
         return;
     }
     const auto* song=sourcePv_>0?cat->FindSong(sourcePv_):nullptr;
-    const auto target=sourcePv_>0?ResolveTarget(settings,sourcePv_):ResolvedTarget{};
+    const auto target=sourcePv_>0?ResolveTarget(settings,sourcePv_,activeSlot_.slot):ResolvedTarget{};
     const auto& pal=Palette();
+    const bool pearl=CurrentUiTheme()==UiTheme::Pearl;
+    const ImU32 rowBgEven=ImGui::GetColorU32(ImGuiCol_TableRowBg);
+    const ImU32 rowBgOdd=ImGui::GetColorU32(ImGuiCol_TableRowBgAlt);
+    const ImU32 rowHover=pearl?IM_COL32(217,247,248,145):IM_COL32(48,66,72,145);
+    const ImU32 rowDivider=ImGui::GetColorU32(ImGuiCol_TableBorderLight);
     const float lineH=ImGui::GetTextLineHeight();
     const float rowH=lineH*2.0f+8.0f;
     auto* dl=ImGui::GetWindowDrawList();
@@ -674,10 +828,18 @@ void Panel::DrawResults(const StageCatalog* cat,float height) {
             const ImVec2 min=ImGui::GetCursorScreenPos();
             const bool selected=hit.stage==selectedStage_;
             const float width=ImGui::GetContentRegionAvail().x;
+            const bool mouseOverRow=ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)
+                && ImGui::IsMouseHoveringRect(min,{min.x+width,min.y+rowH});
             if(selected) {
                 dl->AddRectFilled(min,{min.x+width,min.y+rowH},pal.songSelectedRow);
                 if((pal.songSelectedIndicator>>IM_COL32_A_SHIFT)&0xFF) dl->AddRectFilled(min,{min.x+4.0f,min.y+rowH},pal.songSelectedIndicator);
+            } else if(mouseOverRow) {
+                dl->AddRectFilled(min,{min.x+width,min.y+rowH},rowHover);
+            } else {
+                const ImU32 bg=(i&1)?rowBgOdd:rowBgEven;
+                if((bg>>IM_COL32_A_SHIFT)&0xFF) dl->AddRectFilled(min,{min.x+width,min.y+rowH},bg);
             }
+            dl->AddLine({min.x,min.y+rowH-1.0f},{min.x+width,min.y+rowH-1.0f},rowDivider);
             if(ImGui::Selectable("##row",false,ImGuiSelectableFlags_AllowDoubleClick,{width,rowH})) {
                 selectedStage_=hit.stage;
                 if(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) Apply(cat,hit.stage);
@@ -706,11 +868,9 @@ void Panel::DrawResults(const StageCatalog* cat,float height) {
 
 void Panel::DrawFooter(const StageCatalog* cat) {
     const float btnH=ImGui::GetFrameHeight()+8.0f;
-    const char* lApply=Tr(Tx::action_apply);
-    const char* lRestore=Tr(Tx::action_restore);
-    const char* lClose=Tr(Tx::action_close);
-    const float w1=ImGui::CalcTextSize(lApply).x+40.0f,w2=ImGui::CalcTextSize(lRestore).x+32.0f,w3=ImGui::CalcTextSize(lClose).x+32.0f;
-    (void)lClose;(void)w3;
+    const std::string lApply=std::string(Tr(Tx::action_apply))+" (Ctrl+E)";
+    const std::string lRestore=std::string(Tr(Tx::action_restore))+" (Ctrl+P)";
+    const float w1=ImGui::CalcTextSize(lApply.c_str()).x+28.0f,w2=ImGui::CalcTextSize(lRestore.c_str()).x+24.0f;
     const float buttonsW=w1+w2+ImGui::GetStyle().ItemSpacing.x;
     const float startX=ImGui::GetWindowContentRegionMax().x-buttonsW;
     ImGui::Spacing();
@@ -720,11 +880,11 @@ void Panel::DrawFooter(const StageCatalog* cat) {
     ImGui::SetCursorPos({std::max(startX,ImGui::GetCursorPosX()+8.0f),y});
     const bool canApply=sourcePv_>0 && selectedStage_>=0;
     ImGui::BeginDisabled(!canApply);
-    if(ThemedPrimaryButton(L(lApply,"apply").c_str(),{w1,btnH})) Apply(cat,selectedStage_);
+    if(ThemedPrimaryButton(L(lApply.c_str(),"apply").c_str(),{w1,btnH})) Apply(cat,selectedStage_);
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(sourcePv_<=0);
-    if(ThemedSecondaryButton(L(lRestore,"restore").c_str(),{w2,btnH})) Restore();
+    if(ThemedSecondaryButton(L(lRestore.c_str(),"restore").c_str(),{w2,btnH})) Restore();
     ImGui::EndDisabled();
 }
 
@@ -737,56 +897,100 @@ void Panel::DrawConfiguredTab(const StageCatalog* cat) {
         ImGui::PopTextWrapPos();
         ImGui::Separator();
     }
-    if(settings.perPv.empty()) {
+    if(CountConfiguredOverrides(settings)==0) {
         ImGui::TextColored(SearchSecondaryTextColor(),"%s",Tr(Tx::configured_empty));
         return;
     }
+    struct ConfiguredRow {
+        int32_t pvId=0;     // <=0 表示全局槽位（perSharedSlot）
+        SlotRef slot;       // kind==None 表示单曲通用（perPv）
+        PvOverride ov;
+    };
+    std::vector<ConfiguredRow> rows;
+    for(const auto& [idx,o]:settings.perSharedSlot) rows.push_back({0,SlotRef{SlotKind::Shared,idx},o});
+    for(const auto& [pv,o]:settings.perPv) rows.push_back({pv,SlotRef{},o});
+    for(const auto& [k,o]:settings.perPvSlot) rows.push_back({k.pvId,k.slot,o});
+    std::sort(rows.begin(),rows.end(),[](const ConfiguredRow& a,const ConfiguredRow& b){
+        if(a.pvId!=b.pvId) return a.pvId<b.pvId;
+        return a.slot<b.slot;
+    });
+
     const auto& pal=Palette();
+    const ImU32 rowBgEven=ImGui::GetColorU32(ImGuiCol_TableRowBg);
+    const ImU32 rowBgOdd=ImGui::GetColorU32(ImGuiCol_TableRowBgAlt);
+    const ImU32 rowDivider=ImGui::GetColorU32(ImGuiCol_TableBorderLight);
     const float lineH=ImGui::GetTextLineHeight();
     const float rowH=lineH*2.0f+14.0f;
-    int32_t removeId=-1,locateId=-1;
+    int removeIdx=-1,locateIdx=-1;
     ImGui::BeginChild("###configured",{0,0},true);
     auto* dl=ImGui::GetWindowDrawList();
-    for(const auto& [pv,o]:settings.perPv) {
-        ImGui::PushID(pv);
+    for(int idx=0;idx<static_cast<int>(rows.size());++idx) {
+        const auto& r=rows[idx];
+        ImGui::PushID(idx);
         const ImVec2 min=ImGui::GetCursorScreenPos();
         const float width=ImGui::GetContentRegionAvail().x;
         const char* lLocate=Tr(Tx::action_locate);
         const char* lRemove=Tr(Tx::action_remove);
         const float b1=ImGui::CalcTextSize(lLocate).x+28.0f,b2=ImGui::CalcTextSize(lRemove).x+28.0f;
         const float btnH=ImGui::GetFrameHeight();
-        const float textW=width-b1-b2-36.0f;
-        if(pv==sourcePv_) dl->AddRectFilled(min,{min.x+width,min.y+rowH},pal.songSelectedRow);
-        const auto* cs=cat?cat->FindSong(pv):nullptr;
-        DrawClipped(dl,{min.x+10.0f,min.y+6.0f},textW,U32(pal.songTitleText),"PV"+Pad3(pv)+(cs && !cs->name.empty()?"  "+SongTitle(*cs):std::string()),true);
+        const float textW=width-(r.pvId>0?b1+6.0f:0.0f)-b2-30.0f;
+        const bool isCurrent=(r.pvId>0 && r.pvId==sourcePv_ && ((!r.slot.IsValid() && !bindToSlot_) || (r.slot.IsValid() && bindToSlot_ && r.slot==activeSlot_.slot)));
+        if(isCurrent) {
+            dl->AddRectFilled(min,{min.x+width,min.y+rowH},pal.songSelectedRow);
+        } else {
+            const ImU32 bg=(idx&1)?rowBgOdd:rowBgEven;
+            if((bg>>IM_COL32_A_SHIFT)&0xFF) dl->AddRectFilled(min,{min.x+width,min.y+rowH},bg);
+        }
+        const auto* cs=(cat && r.pvId>0)?cat->FindSong(r.pvId):nullptr;
+        const std::string slotTag="["+SlotLabel(r.slot)+"]";
+        std::string title;
+        if(r.pvId>0) title="PV"+Pad3(r.pvId)+(cs && !cs->name.empty()?"  "+SongTitle(*cs):std::string())+"  "+slotTag;
+        else title=slotTag;
+        DrawClipped(dl,{min.x+10.0f,min.y+6.0f},textW,U32(pal.songTitleText),title,true);
         std::string detail;
-        if(IsKeepOriginal(o.stage)) detail=Tr(Tx::configured_keep);
+        if(IsKeepOriginal(r.ov.stage)) detail=Tr(Tx::configured_keep);
         else {
-            const auto* st=cat?cat->FindStageByName(o.stage):nullptr;
-            detail="→ "+(st?StageTitle(cat,*st)+"  ·  "+st->name:o.stage)+"  ·  "
-                +Tr(o.scope.value_or(settings.scope)==SwapScope::Main?Tx::mode_main:Tx::mode_all);
+            const auto* st=cat?cat->FindStageByName(r.ov.stage):nullptr;
+            detail="→ "+(st?StageTitle(cat,*st)+"  ·  "+st->name:r.ov.stage)+"  ·  "
+                +Tr(r.ov.scope.value_or(settings.scope)==SwapScope::Main?Tx::mode_main:Tx::mode_all);
         }
         DrawClipped(dl,{min.x+10.0f,min.y+8.0f+lineH},textW,U32(pal.songMetaText),detail);
-        ImGui::SetCursorScreenPos({min.x+width-b1-b2-14.0f,min.y+(rowH-btnH)*0.5f});
-        if(ThemedSecondaryButton(L(lLocate,"loc").c_str(),{b1,btnH})) locateId=pv;
-        ImGui::SameLine(0,6.0f);
-        if(ThemedSecondaryButton(L(lRemove,"rm").c_str(),{b2,btnH})) removeId=pv;
+        if(r.pvId>0) {
+            ImGui::SetCursorScreenPos({min.x+width-b1-b2-14.0f,min.y+(rowH-btnH)*0.5f});
+            if(ThemedSecondaryButton(L(lLocate,"loc").c_str(),{b1,btnH})) locateIdx=idx;
+            ImGui::SameLine(0,6.0f);
+            if(ThemedSecondaryButton(L(lRemove,"rm").c_str(),{b2,btnH})) removeIdx=idx;
+        } else {
+            ImGui::SetCursorScreenPos({min.x+width-b2-8.0f,min.y+(rowH-btnH)*0.5f});
+            if(ThemedSecondaryButton(L(lRemove,"rm").c_str(),{b2,btnH})) removeIdx=idx;
+        }
         ImGui::SetCursorScreenPos({min.x,min.y+rowH});
-        dl->AddLine({min.x,min.y+rowH-1},{min.x+width,min.y+rowH-1},ImGui::GetColorU32(ImGuiCol_Separator));
+        dl->AddLine({min.x,min.y+rowH-1},{min.x+width,min.y+rowH-1},rowDivider);
         ImGui::Dummy({1,0});
         ImGui::PopID();
     }
     ImGui::EndChild();
-    if(locateId>0) {
+    if(locateIdx>=0) {
+        const auto& r=rows[locateIdx];
         follow_=false;
-        SetSourceSong(locateId);
+        SetSourceSong(r.pvId);
+        if(r.slot.IsValid() && activeSlot_.valid && activeSlot_.slot==r.slot) {
+            bindToSlot_=true;
+            SyncSelectionForTarget();
+        } else if(!r.slot.IsValid()) {
+            bindToSlot_=false;
+            SyncSelectionForTarget();
+        }
         tab_=0;
     }
-    if(removeId>0) {
-        settings.perPv.erase(removeId);
+    if(removeIdx>=0) {
+        const auto& r=rows[removeIdx];
+        if(r.pvId<=0 && r.slot.kind==SlotKind::Shared) settings.perSharedSlot.erase(r.slot.index);
+        else if(r.slot.IsValid()) settings.perPvSlot.erase(PvSlotKey{r.pvId,r.slot});
+        else settings.perPv.erase(r.pvId);
         const bool ok=Save();
         SetStatus(Tr(ok?Tx::action_restored:Tx::action_save_failed),!ok);
-        if(removeId==sourcePv_) selectedStage_=-1;
+        if(r.pvId==sourcePv_) SyncSelectionForTarget();
     }
 }
 
@@ -820,6 +1024,11 @@ void Panel::DrawOptionsTab() {
     ImGui::Separator();
     ImGui::PushTextWrapPos(0);
     ImGui::TextColored(SearchSecondaryTextColor(),"%s",Trf(Tx::options_hotkey,{{"hotkey",FormatHotkey(hotkey)}}).c_str());
+    const fs::path cloud=readCloudPath?readCloudPath():fs::path{};
+    const std::string cloudText=cloud.empty()
+        ?std::string(Tr(Tx::options_cloud_pending))
+        :Trf(Tx::options_cloud_save,{{"path",Utf8(cloud.wstring())}});
+    ImGui::TextColored(SearchSecondaryTextColor(),"%s",cloudText.c_str());
     ImGui::TextColored(SearchSecondaryTextColor(),"%s",Tr(Tx::options_apply_note));
     ImGui::PopTextWrapPos();
     if(changed) {
