@@ -1,0 +1,8 @@
+/build/
+/artifacts/
+/.venv/
+*.log
+/third_party/vendor/detours-source/*
+!/third_party/vendor/detours-source/src/
+!/third_party/vendor/detours-source/LICENSE.md
+__pycache__/

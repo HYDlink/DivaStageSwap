@@ -1,0 +1,104 @@
+# DivaStageSwap UI テキスト（日本語）。{name} は置換用なので残してください。
+
+[app]
+title = "ステージ差し替え"
+hotkey_hint = "{hotkey} でパネルを開閉"
+passive_hint = "自動表示中：ゲーム操作はそのまま。{hotkey} か検索欄クリックで入力"
+
+[tab]
+stages = "ステージ選択"
+configured = "設定済み（{count}）"
+options = "オプション"
+
+[source]
+label = "現在の楽曲"
+none = "楽曲選択画面で曲を選んでください"
+follow = "楽曲選択に追従"
+summary = "元のステージ：{main} · 3D シーン {fields} / ステージ {distinct} 種"
+opening = "開始ステージ：{stage}"
+no_3d = "この曲は 2D 背景のみで、差し替えられる 3D ステージがありません"
+setting_keep = "現在：元のステージ"
+setting_swap = "現在：{mode} → {stage}"
+setting_global = "現在：全体の目標 {stage}（{mode}）"
+last_swapped = "前回のプレイ：{replaced}/{total} シーンを差し替え"
+last_none = "前回のプレイ：差し替えなし"
+
+[mode]
+all = "曲全体"
+main = "メインステージのみ"
+all_hint = "この曲の 3D シーンをすべて目標ステージにします。2D 背景のシーンはそのままです。"
+main_hint = "最も多く使われるステージ {stage} だけを差し替え、他のシーンはそのままです。"
+single_stage = "この曲は 3D ステージを 1 種類しか使わないため、どちらのモードも同じ結果です。"
+
+[preview]
+loading = "プレビューを読み込み中…"
+unavailable = "プレビューがありません"
+caption_owner = "プレビュー：{song} の楽曲選択背景"
+caption_user = "プレビュー：このステージを使う {song} より"
+caption_none = "このステージを使う曲がないため、プレビューできません"
+original = "元"
+pending = "未保存"
+
+[search]
+hint = "曲名・読み・ローマ字・別名・PV 番号・ステージ名で検索"
+filter_all = "すべて"
+filter_song = "楽曲ステージ"
+filter_common = "共通ステージ"
+count = "{count} ステージ"
+empty = "一致するステージがありません"
+
+[stage]
+scene = "{song} · シーン {n}"
+song_only = "{song}"
+unknown_song = "PV{pv}"
+common = "共通ステージ {n}"
+common_d2 = "共通ステージ D2-{n}"
+variant = "（{variant}）"
+used_by = "{count} 曲で使用"
+used_by_first = "{count} 曲で使用 · {song}"
+unused = "使用している曲なし"
+tag_main = "この曲のメイン"
+tag_this = "この曲"
+tag_target = "現在の目標"
+
+[action]
+apply = "この曲に適用"
+restore = "元に戻す"
+close = "閉じる"
+saved = "保存しました。次にこの曲を始めたときに反映されます"
+save_failed = "保存できませんでした。settings.ini が読み取り専用か確認してください"
+restored = "元のステージに戻しました"
+mode_saved = "差し替え範囲を保存しました"
+locate = "表示"
+remove = "削除"
+select_first = "先にリストからステージを選んでください"
+need_song = "先に曲を選んでください"
+
+[configured]
+empty = "差し替えステージを設定した曲はまだありません"
+keep = "元のステージ"
+global = "全体の目標ステージ：{stage}（個別設定のない曲すべてに適用）"
+
+[options]
+enabled = "ステージ差し替えを有効にする"
+lighting = "ライティング"
+lighting_target = "目標ステージのライティングを使う"
+lighting_original = "元の曲のカット別ライティングを使う"
+hide_scene = "元のステージに結び付いたシーンオブジェクトとエフェクトを隠す"
+hide_light = "元の曲の動くライトを隠す"
+keep_items = "元の曲の手持ちアイテム（元ステージ基準で読み込まれるネギやマイクなど）を残す"
+badge = "楽曲選択画面に差し替えマークを表示"
+auto_open = "曲を決定したとき（プレイ / PV 鑑賞 / 練習の選択時）にこのパネルを自動表示"
+theme = "テーマ"
+theme_pearl = "パール"
+theme_classic = "クラシック（ダーク）"
+hotkey = "パネルのホットキー：{hotkey}（settings.ini の hotkey で変更）"
+apply_note = "これらの設定は次に PV を始めたときに反映されます。カメラ、キャラクターのアイテムとエフェクトは常に残ります。"
+
+[catalog]
+loading = "楽曲とステージを読み込み中…"
+unavailable = "ステージ一覧を読み込めません。詳しくは診断ログを確認してください"
+unsupported = "ゲームのバージョンが検証済みの PC 1.03 と異なるため、ステージ差し替えは無効です"
+
+[badge]
+text = "ステージ差し替え：{stage}"

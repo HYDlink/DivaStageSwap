@@ -1,0 +1,104 @@
+# DivaStageSwap 界面文本（简体中文，源语言）。{name} 为占位符，翻译时必须保留。
+
+[app]
+title = "舞台替换"
+hotkey_hint = "{hotkey} 开关面板"
+passive_hint = "自动弹出：游戏照常操作，按 {hotkey} 或点搜索框输入"
+
+[tab]
+stages = "选择舞台"
+configured = "已设置（{count}）"
+options = "选项"
+
+[source]
+label = "当前歌曲"
+none = "请在选曲界面选中一首歌"
+follow = "跟随选曲"
+summary = "原舞台：{main} · {fields} 个 3D 场景 / {distinct} 种舞台"
+opening = "开场舞台：{stage}"
+no_3d = "本曲只有 2D 背景，没有可替换的 3D 舞台"
+setting_keep = "当前：保持原舞台"
+setting_swap = "当前：{mode} → {stage}"
+setting_global = "当前：全局目标 {stage}（{mode}）"
+last_swapped = "上次进入本曲：替换了 {replaced}/{total} 个场景"
+last_none = "上次进入本曲：未替换"
+
+[mode]
+all = "整首换"
+main = "只换主舞台"
+all_hint = "本曲所有 3D 场景都换成目标舞台；2D 背景场景保持不变。"
+main_hint = "只替换出现最多的主舞台 {stage}，其他场景保持原样。"
+single_stage = "本曲只用了一种 3D 舞台，两种模式效果相同。"
+
+[preview]
+loading = "正在加载预览…"
+unavailable = "没有可用的预览图"
+caption_owner = "预览：{song} 的选曲背景"
+caption_user = "预览：取自使用此舞台的 {song}"
+caption_none = "此舞台没有关联歌曲，无法预览"
+original = "原舞台"
+pending = "未保存"
+
+[search]
+hint = "搜索歌名、读音、罗马音、别名、PV 编号或舞台名"
+filter_all = "全部"
+filter_song = "歌曲舞台"
+filter_common = "通用舞台"
+count = "{count} 个舞台"
+empty = "没有匹配的舞台"
+
+[stage]
+scene = "{song} · 场景 {n}"
+song_only = "{song}"
+unknown_song = "PV{pv}"
+common = "通用舞台 {n}"
+common_d2 = "通用舞台 D2-{n}"
+variant = "（{variant}）"
+used_by = "{count} 首使用"
+used_by_first = "{count} 首使用 · {song}"
+unused = "未被歌曲使用"
+tag_main = "本曲主舞台"
+tag_this = "本曲"
+tag_target = "当前目标"
+
+[action]
+apply = "应用到本曲"
+restore = "恢复原舞台"
+close = "关闭"
+saved = "已保存，下次进入本曲时生效"
+save_failed = "保存失败，请检查 settings.ini 是否为只读"
+restored = "已恢复原舞台"
+mode_saved = "替换范围已保存"
+locate = "定位"
+remove = "移除"
+select_first = "先在列表中选择一个舞台"
+need_song = "请先选中一首歌"
+
+[configured]
+empty = "还没有为任何歌曲设置替换舞台"
+keep = "保持原舞台"
+global = "全局目标舞台：{stage}（未单独设置的歌曲都会使用）"
+
+[options]
+enabled = "启用舞台替换"
+lighting = "光照"
+lighting_target = "使用目标舞台光照"
+lighting_original = "沿用原曲按镜头光照"
+hide_scene = "隐藏原曲绑定旧舞台的场景物件与特效"
+hide_light = "隐藏原曲的动态灯光"
+keep_items = "保留原曲的手持道具（如葱、话筒等按原曲舞台加载的道具）"
+badge = "在选曲界面显示替换标记"
+auto_open = "选歌按确认（选择游玩 / PV 鉴赏 / 练习）时自动弹出本曲舞台面板"
+theme = "界面主题"
+theme_pearl = "珍珠白"
+theme_classic = "经典深色"
+hotkey = "面板热键：{hotkey}（可在 settings.ini 的 hotkey 修改）"
+apply_note = "以上设置在下一次进入 PV 时生效。镜头、角色道具与角色特效始终保留。"
+
+[catalog]
+loading = "正在读取歌曲与舞台…"
+unavailable = "暂时无法读取舞台目录，详情见诊断日志"
+unsupported = "游戏版本与已验证的 PC 1.03 不符，舞台替换已停用"
+
+[badge]
+text = "舞台替换：{stage}"

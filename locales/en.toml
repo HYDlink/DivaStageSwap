@@ -1,0 +1,104 @@
+# DivaStageSwap UI text (English). Keep {name} placeholders.
+
+[app]
+title = "Stage Swap"
+hotkey_hint = "{hotkey} toggles this panel"
+passive_hint = "Auto-opened: the game still takes input. Press {hotkey} or click the search box to type"
+
+[tab]
+stages = "Choose Stage"
+configured = "Configured ({count})"
+options = "Options"
+
+[source]
+label = "Current song"
+none = "Highlight a song on the song select screen"
+follow = "Follow song select"
+summary = "Original: {main} · {fields} 3D scenes / {distinct} stages"
+opening = "Opening stage: {stage}"
+no_3d = "This song only uses a 2D background; there is no 3D stage to swap"
+setting_keep = "Now: original stage"
+setting_swap = "Now: {mode} → {stage}"
+setting_global = "Now: global target {stage} ({mode})"
+last_swapped = "Last play of this song: {replaced}/{total} scenes swapped"
+last_none = "Last play of this song: not swapped"
+
+[mode]
+all = "Whole song"
+main = "Main stage only"
+all_hint = "Every 3D scene of this song uses the target stage; 2D background scenes stay as they are."
+main_hint = "Only the most used stage {stage} is replaced; other scenes stay as they are."
+single_stage = "This song uses a single 3D stage, so both modes look the same."
+
+[preview]
+loading = "Loading preview…"
+unavailable = "No preview available"
+caption_owner = "Preview: song select background of {song}"
+caption_user = "Preview: from {song}, which uses this stage"
+caption_none = "No song uses this stage, so there is no preview"
+original = "Original"
+pending = "Not saved"
+
+[search]
+hint = "Search title, reading, romaji, alias, PV number or stage name"
+filter_all = "All"
+filter_song = "Song stages"
+filter_common = "Common stages"
+count = "{count} stages"
+empty = "No matching stage"
+
+[stage]
+scene = "{song} · Scene {n}"
+song_only = "{song}"
+unknown_song = "PV{pv}"
+common = "Common stage {n}"
+common_d2 = "Common stage D2-{n}"
+variant = " ({variant})"
+used_by = "Songs using it: {count}"
+used_by_first = "Songs using it: {count} · {song}"
+unused = "Not used by any song"
+tag_main = "Main stage"
+tag_this = "This song"
+tag_target = "Current target"
+
+[action]
+apply = "Apply to song"
+restore = "Restore original"
+close = "Close"
+saved = "Saved. Takes effect the next time this song starts"
+save_failed = "Could not save. Check whether settings.ini is read-only"
+restored = "Original stage restored"
+mode_saved = "Swap mode saved"
+locate = "Show"
+remove = "Remove"
+select_first = "Pick a stage from the list first"
+need_song = "Highlight a song first"
+
+[configured]
+empty = "No song has a replacement stage yet"
+keep = "Original stage"
+global = "Global target stage: {stage} (used by every song without its own setting)"
+
+[options]
+enabled = "Enable stage swap"
+lighting = "Lighting"
+lighting_target = "Use the target stage lighting"
+lighting_original = "Keep the song's per-cut lighting"
+hide_scene = "Hide the song's scene objects and effects tied to its old stage"
+hide_light = "Hide the song's animated lights"
+keep_items = "Keep the song's hand-held items (loaded by the original stage, e.g. the leek)"
+badge = "Show a swap marker on song select"
+auto_open = "Open this panel automatically when a song is confirmed (play / PV / practice choice)"
+theme = "Theme"
+theme_pearl = "Pearl"
+theme_classic = "Classic dark"
+hotkey = "Panel hotkey: {hotkey} (change hotkey in settings.ini)"
+apply_note = "These options take effect the next time a PV starts. Camera, character items and character effects are always kept."
+
+[catalog]
+loading = "Reading songs and stages…"
+unavailable = "The stage list can't be read right now. See the diagnostics log"
+unsupported = "This game version is not the verified PC 1.03, so stage swap is disabled"
+
+[badge]
+text = "Stage swap: {stage}"
