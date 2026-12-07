@@ -127,6 +127,46 @@ std::map<int32_t,SongReference> ParseSongReference(std::string_view text) {
     return out;
 }
 
+std::map<std::string,std::string> ParseStageAliases(std::string_view text) {
+    std::map<std::string,std::string> out;
+    std::istringstream in{std::string(text)};
+    std::string line;
+    while(std::getline(in,line)) {
+        if(!line.empty() && line.back()=='\r') line.pop_back();
+        if(line.size()>=3 && static_cast<unsigned char>(line[0])==0xEF && static_cast<unsigned char>(line[1])==0xBB
+           && static_cast<unsigned char>(line[2])==0xBF) line.erase(0,3);
+        const auto trimmed=Trim(line);
+        if(trimmed.empty() || trimmed[0]=='#' || trimmed[0]=='[') continue;
+        const auto eq=line.find('=');
+        if(eq==std::string::npos) continue;
+        std::string key=Trim(std::string_view(line).substr(0,eq));
+        if(key.size()>=2 && key.front()=='"' && key.back()=='"') key=key.substr(1,key.size()-2);
+        for(char& c:key) c=static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if(key.empty() || key.find_first_of(" \t")!=std::string::npos) continue;
+        std::string value;
+        const auto q=line.find('"',eq);
+        if(q!=std::string::npos) {
+            for(size_t i=q+1;i<line.size();++i) {
+                if(line[i]=='\\' && i+1<line.size()) { value+=line[++i]; continue; }
+                if(line[i]=='"') break;
+                value+=line[i];
+            }
+        } else {
+            auto rest=std::string_view(line).substr(eq+1);
+            if(const auto h=rest.find('#');h!=std::string_view::npos) rest=rest.substr(0,h);
+            value=Trim(rest);
+        }
+        value=Trim(value);
+        if(!value.empty()) out[key]=value;
+    }
+    return out;
+}
+
+std::string PrimaryAlias(std::string_view aliases) {
+    const auto bar=aliases.find('|');
+    return Trim(aliases.substr(0,bar));
+}
+
 void ClassifyStageName(CatalogStage& st) {
     std::string up=st.name;
     for(char& c:up) c=static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -235,13 +275,28 @@ std::string RomanizeKana(std::string_view text) {
     return out;
 }
 
-void FinalizeCatalog(StageCatalog& cat,const std::map<int32_t,SongReference>& reference) {
+void FinalizeCatalog(StageCatalog& cat,const std::map<int32_t,SongReference>& reference,
+                     const std::map<std::string,std::string>& stageAliases) {
     std::sort(cat.songs.begin(),cat.songs.end(),[](const CatalogSong& a,const CatalogSong& b){ return a.pvId<b.pvId; });
     std::sort(cat.stages.begin(),cat.stages.end(),[](const CatalogStage& a,const CatalogStage& b){ return a.index<b.index; });
     for(auto& st:cat.stages) {
         ClassifyStageName(st);
         st.usedBy.clear();
         st.key="\n"+NormalizeSearch(st.name)+"\n";
+        st.alias.clear();
+        st.aliasKey.clear();
+        std::string up=st.name;
+        for(char& c:up) c=static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if(const auto it=stageAliases.find(up);it!=stageAliases.end()) {
+            st.alias=PrimaryAlias(it->second);
+            std::string all=it->second;
+            std::replace(all.begin(),all.end(),'|','\n');
+            std::istringstream lines(all);
+            std::string line;
+            st.aliasKey="\n";
+            while(std::getline(lines,line)) { const auto k=NormalizeSearch(line); if(!k.empty()) st.aliasKey+=k+"\n"; }
+            if(st.aliasKey=="\n") st.aliasKey.clear();
+        }
     }
     std::unordered_map<int32_t,CatalogStage*> byIndex;
     for(auto& st:cat.stages) byIndex[st.index]=&st;
@@ -304,10 +359,13 @@ void FinalizeCatalog(StageCatalog& cat,const std::map<int32_t,SongReference>& re
         st.previewPv=-1;
         if(st.ownerPv>0 && cat.FindSong(st.ownerPv)) st.previewPv=st.ownerPv;
         else if(!st.usedBy.empty()) st.previewPv=st.usedBy.front();
+        // 主标题：本主存在时用本主；否则用第一首实际使用者（F2nd / 跨编号舞台、通用舞台的代表曲目）。
+        st.titlePv=st.previewPv;
     }
 }
 
-std::vector<StageHit> SearchStages(const StageCatalog& cat,std::string_view query,StageFilter filter) {
+std::vector<StageHit> SearchStages(const StageCatalog& cat,std::string_view query,StageFilter filter,
+                                   const std::vector<int32_t>& favorites) {
     const auto needle=NormalizeSearch(query);
     std::vector<std::string> words;
     {
@@ -338,6 +396,12 @@ std::vector<StageHit> SearchStages(const StageCatalog& cat,std::string_view quer
         if(!pass(st)) continue;
         if(needle.empty()) { add(st.index,1,-1); continue; }
         if(number>=0 && st.ownerPv==number) add(st.index,1000,number);
+        if(!st.aliasKey.empty()) {
+            // 舞台别名权重高于内部名与歌名。
+            if(st.aliasKey.find("\n"+needle+"\n")!=std::string::npos) add(st.index,960,-1);
+            else if(st.aliasKey.find("\n"+needle)!=std::string::npos) add(st.index,890,-1);
+            else if(st.aliasKey.find(needle)!=std::string::npos) add(st.index,720,-1);
+        }
         const auto& key=st.key;
         if(key=="\n"+needle+"\n") add(st.index,950,-1);
         else if(key.find("\n"+needle)!=std::string::npos) add(st.index,850,-1);
@@ -361,11 +425,21 @@ std::vector<StageHit> SearchStages(const StageCatalog& cat,std::string_view quer
             }
         }
     }
+    // 收藏：空查询时按收藏顺序置顶（rank 越小越前）；有查询时只在同分时优先。
+    std::unordered_map<int32_t,int> favRank;
+    for(size_t i=0;i<favorites.size();++i) favRank.emplace(favorites[i],static_cast<int>(i));
     std::vector<StageHit> out;
     out.reserve(hits.size());
-    for(auto& [idx,h]:hits) out.push_back(h);
+    for(auto& [idx,h]:hits) {
+        h.favorite=favRank.contains(h.stage);
+        out.push_back(h);
+    }
+    const bool emptyQuery=needle.empty();
     std::sort(out.begin(),out.end(),[&](const StageHit& a,const StageHit& b){
+        if(emptyQuery && a.favorite!=b.favorite) return a.favorite;
+        if(emptyQuery && a.favorite && b.favorite) return favRank.at(a.stage)<favRank.at(b.stage);
         if(a.score!=b.score) return a.score>b.score;
+        if(a.favorite!=b.favorite) return a.favorite;
         const auto* x=cat.FindStage(a.stage);
         const auto* y=cat.FindStage(b.stage);
         const int gx=KindGroup(x->kind),gy=KindGroup(y->kind);

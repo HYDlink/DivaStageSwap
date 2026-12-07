@@ -1,6 +1,6 @@
 ﻿# 打包 DivaStageSwap 本地 Release ZIP，默认输出到上级工作区的 releases/ 目录。
 param(
-  [string]$Version = '0.1.0',
+  [string]$Version = '0.2.0',
   [string]$OutDir = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -17,6 +17,7 @@ $files = [ordered]@{
   'MmlCpkBridge.dll'       = (Join-Path $projectRoot 'third_party/vendor/mml-bridge/MmlCpkBridge.dll')
   'DivaTextureDecoder.dll' = (Join-Path $projectRoot 'third_party/vendor/mml-bridge/DivaTextureDecoder.dll')
   'README.zh-CN.txt'       = (Join-Path $projectRoot 'config/README.zh-CN.txt')
+  'stage_aliases.toml'     = (Join-Path $projectRoot 'config/stage_aliases.toml')
   'README.md'              = (Join-Path $projectRoot 'README.md')
   'THIRD_PARTY_NOTICES.md' = (Join-Path $projectRoot 'THIRD_PARTY_NOTICES.md')
 }
@@ -24,6 +25,12 @@ $licDir = Join-Path $projectRoot 'third_party/vendor/licenses'
 if (Test-Path -LiteralPath $licDir) {
   foreach ($lic in Get-ChildItem -LiteralPath $licDir -File) {
     $files["licenses/$($lic.Name)"] = $lic.FullName
+  }
+}
+$thumbDir = Join-Path $projectRoot 'config/thumbnails'
+if (Test-Path -LiteralPath $thumbDir) {
+  foreach ($t in Get-ChildItem -LiteralPath $thumbDir -File | Where-Object { $_.Extension -in @('.webp', '.jpg', '.jpeg') }) {
+    $files["thumbnails/$($t.Name)"] = $t.FullName
   }
 }
 foreach ($k in $files.Keys) {

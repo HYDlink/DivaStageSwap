@@ -1,6 +1,7 @@
 #pragma once
 #include "panel.h"
 #include "stage_preview.h"
+#include "stage_thumbnail.h"
 #include "ui_color_output.h"
 #include "ui_color_profile.h"
 #include <Windows.h>
@@ -23,6 +24,7 @@ struct Host {
     ID3D11Device* device=nullptr;
     ID3D11DeviceContext* deviceContext=nullptr;
     SongPreviewCache previewCache;
+    StageThumbnails thumbnails;
 
     UiColorRenderer uiColorRenderer;
     std::string lastUiColorDiagnostic;

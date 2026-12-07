@@ -184,6 +184,93 @@ int main() {
         CHECK(s2.perPvSlot==s.perPvSlot);
         CHECK(s2.perSharedSlot==s.perSharedSlot);
     }
+    // ---- 二期 M3：逐个映射 ----
+    {
+        RemapRequest r;
+        r.fieldStages={-1,11,11,20,30,11};
+        r.loadIndices={11,20,30};
+        r.perSource={{11,40},{20,-1}};
+        const auto p=PlanRemap(r,Name);
+        CHECK(p.changed);
+        CHECK((p.fieldStages==std::vector<int32_t>{-1,40,40,20,30,40}));
+        CHECK((p.fieldReplaced==std::vector<uint8_t>{0,1,1,0,0,1}));
+        CHECK((p.targets==std::vector<int32_t>{40}));
+        CHECK((p.loadIndices==std::vector<int32_t>{20,30,40}));
+        CHECK((p.replacedStages==std::vector<int32_t>{11}));
+    }
+    {
+        // 逐个映射优先于整首目标；未映射的源舞台走整首目标；映射到自身 = 保持原样
+        RemapRequest r;
+        r.fieldStages={11,20,50};
+        r.loadIndices={11,20,50};
+        r.target=40;
+        r.perSource={{11,11},{20,50}};
+        const auto p=PlanRemap(r,Name);
+        CHECK((p.fieldStages==std::vector<int32_t>{11,50,40}));
+        CHECK((p.fieldReplaced==std::vector<uint8_t>{0,1,1}));
+        CHECK((p.targets==std::vector<int32_t>{40,50}));
+        CHECK((p.loadIndices==std::vector<int32_t>{11,40,50}));
+    }
+    {
+        // 逐个映射 + 主舞台范围：主舞台判定只影响整首目标
+        RemapRequest r;
+        r.fieldStages={11,11,20};
+        r.loadIndices={11,20};
+        r.target=40;
+        r.scope=SwapScope::Main;
+        r.perSource={{20,50}};
+        const auto p=PlanRemap(r,Name);
+        CHECK((p.fieldStages==std::vector<int32_t>{40,40,50}));
+    }
+    CHECK((DistinctSourceStages({-1,20,30,11,20,11},Name)==std::vector<int32_t>{20,11}));
+
+    // ---- 二期 M3：热切预加载池 ----
+    {
+        RemapRequest r;
+        r.fieldStages={11,11};
+        r.loadIndices={11};
+        r.extraPreload={50,11,30,40,50};
+        const auto p=PlanRemap(r,Name);
+        CHECK(p.changed);
+        CHECK((p.fieldStages==r.fieldStages));
+        CHECK((p.poolStages==std::vector<int32_t>{50,40}));   // 已加载与 2D 背景跳过、去重
+        CHECK((p.loadIndices==std::vector<int32_t>{11,40,50}));
+    }
+    {
+        // 槽位上限
+        RemapRequest r;
+        r.fieldStages={11};
+        r.loadIndices={11};
+        r.target=40;
+        r.extraPreload={50,20};
+        r.maxLoaded=2;
+        const auto p=PlanRemap(r,Name);
+        CHECK((p.loadIndices==std::vector<int32_t>{40,50}));
+        CHECK((p.poolStages==std::vector<int32_t>{50}));
+    }
+    {
+        // 无替换也无池：不改动
+        RemapRequest r;
+        r.fieldStages={11};
+        r.loadIndices={11};
+        CHECK(!PlanRemap(r,Name).changed);
+    }
+    {
+        const std::vector<int32_t> orig{-1,11,20,30};
+        const std::vector<int32_t> planned{-1,40,20,30};
+        const std::vector<uint8_t> rep{0,1,0,0};
+        const auto back=PlanHotSwitch(orig,planned,rep,-1,Name);
+        CHECK(back.fieldStages==planned && back.fieldReplaced==rep);
+        const auto hot=PlanHotSwitch(orig,planned,rep,20,Name);
+        CHECK((hot.fieldStages==std::vector<int32_t>{-1,20,20,30}));
+        CHECK((hot.fieldReplaced==std::vector<uint8_t>{0,1,0,0}));
+        const auto toOrig=PlanHotSwitch(orig,planned,rep,11,Name);
+        CHECK((toOrig.fieldStages==std::vector<int32_t>{-1,11,11,30}));
+        CHECK((toOrig.fieldReplaced==std::vector<uint8_t>{0,0,1,0}));
+    }
+    CHECK((SelectHotPool({5,-1,5,7,9,11},3)==std::vector<int32_t>{5,7,9}));
+    CHECK(SelectHotPool({5,7},0).empty());
+
     if(g_failed) { std::printf("共 %d 项失败\n",g_failed); return 1; }
     std::printf("全部通过\n");
     return 0;

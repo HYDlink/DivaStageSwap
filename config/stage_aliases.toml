@@ -1,0 +1,7 @@
+# DivaStageSwap 舞台别名表（可选）/ Stage aliases (optional)
+# 面板主标题优先显示这里的名称，并参与检索。格式：舞台名 = "别名"；用 | 分隔多个别名，第一个作标题。
+# The panel shows the first alias as the stage title; all aliases are searchable.
+# 修改后重启游戏生效 / Restart the game after editing.
+
+# STGPV239S01 = "机场|空港"
+# STGD2PV037S01_SNOW = "雪夜站台"

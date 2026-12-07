@@ -5,6 +5,7 @@
 | Dear ImGui 核心、Win32、DX11 后端 | v1.88（与 DivaExtraModuleSets 同一份，含 FramebufferScale 补丁） | https://github.com/ocornut/imgui ，MIT（`licenses/ImGui.txt`） |
 | Microsoft Detours | v4.0.1 | https://github.com/microsoft/Detours ，MIT（`licenses/Detours.md`） |
 | toml++ | v3.1.0 | https://github.com/marzer/tomlplusplus ，MIT（`licenses/toml++.txt`） |
+| libwebp | v1.5.0（静态链接至 `DivaStageSwap.dll`） | https://chromium.googlesource.com/webm/libwebp ，BSD-3-Clause（`licenses/libwebp-COPYING.txt`）；用于舞台缩略图 WebP 编解码，无外部运行库依赖 |
 | MmlCpkBridge.dll / DivaTextureDecoder.dll | 接口版本 82380（与 DivaExtraModuleSets 同一份构建） | 基于 MikuMikuLibrary 与 bcdec，许可证见 `licenses/MikuMikuLibrary*.md`、`licenses/bcdec.txt`；只读解析 CPK/FARC/精灵图 |
 | DIVA Mod Loader 接口 | — | https://github.com/blueskythlikesclouds/DivaModLoader ，MIT（`licenses/DivaModLoader.md`） |
 | ReDIVA / QuantumSwitch / NewClassics / MikuMikuSwitchPlugin | — | 结构语义、选曲状态布局与界面配色参考，各附原许可证文本 |

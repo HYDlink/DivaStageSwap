@@ -17,8 +17,9 @@ struct SongSelectState {
 
 class CatalogRuntime {
 public:
-    // 参数 base 为已通过构建核对的映像基址（0 表示不支持，目录保持未就绪）；modsRoot 用于读取可选参照表。
-    void Initialize(uintptr_t base,const std::filesystem::path& gameRoot);
+    // 参数 base 为已通过构建核对的映像基址（0 表示不支持，目录保持未就绪）；gameRoot 用于读取可选参照表，
+    // modHome 为本 Mod 目录（读取可选舞台别名表 stage_aliases.toml）。
+    void Initialize(uintptr_t base,const std::filesystem::path& gameRoot,const std::filesystem::path& modHome={});
     // 请求读取（面板首次打开时调用）；已就绪时再次调用会在后台核对数量是否变化。
     void Request();
     // 游戏帧内调用；每次最多处理少量歌曲，不阻塞。

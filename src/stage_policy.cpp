@@ -71,23 +71,48 @@ RemapPlan PlanRemap(const RemapRequest& request,const StageNameFn& name) {
     plan.fieldStages=request.fieldStages;
     plan.fieldReplaced.assign(request.fieldStages.size(),0);
     plan.loadIndices=request.loadIndices;
-    if(request.target<0) return plan;
 
-    const int32_t main=request.scope==SwapScope::Main ? FindMainStage(request.fieldStages,name) : -1;
+    auto appendPool=[&] {
+        // 热切候选只追加预加载，不超过 TaskStage 槽位上限。
+        for(const int32_t p:request.extraPreload) {
+            if(p<0 || IsAet2dBackStage(name(p))) continue;
+            if(std::find(plan.loadIndices.begin(),plan.loadIndices.end(),p)!=plan.loadIndices.end()) continue;
+            if(plan.loadIndices.size()>=request.maxLoaded) break;
+            plan.loadIndices.push_back(p);
+            plan.poolStages.push_back(p);
+        }
+        SortUnique(plan.loadIndices);
+        plan.changed=plan.fieldStages!=request.fieldStages || plan.loadIndices!=request.loadIndices;
+    };
+
+    const bool wholeSong=request.target>=0;
+    const int32_t main=(wholeSong && request.scope==SwapScope::Main) ? FindMainStage(request.fieldStages,name) : -1;
     for(size_t i=0;i<plan.fieldStages.size();++i) {
         const int32_t s=plan.fieldStages[i];
         if(s<0 || IsAet2dBackStage(name(s))) continue;
-        if(request.scope==SwapScope::Main && s!=main) continue;
+        int32_t dst=-1;
+        if(const auto it=request.perSource.find(s);it!=request.perSource.end()) {
+            // 逐个映射优先；目标 <0 或与源相同表示该源舞台保持原样。
+            if(it->second<0 || it->second==s) continue;
+            dst=it->second;
+        } else if(wholeSong) {
+            if(request.scope==SwapScope::Main && s!=main) continue;
+            dst=request.target;
+        } else {
+            continue;
+        }
         plan.fieldReplaced[i]=1;
-        if(s!=request.target) {
+        plan.targets.push_back(dst);
+        if(s!=dst) {
             plan.replacedStages.push_back(s);
-            plan.fieldStages[i]=request.target;
+            plan.fieldStages[i]=dst;
         }
     }
     SortUnique(plan.replacedStages);
+    SortUnique(plan.targets);
 
     const bool anyField=std::find(plan.fieldReplaced.begin(),plan.fieldReplaced.end(),1)!=plan.fieldReplaced.end();
-    if(!anyField) return plan;
+    if(!anyField) { appendPool(); return plan; }
 
     if(!request.keepReplacedLoaded) {
         // 被替换的原舞台若已没有任何 field 继续使用，则不再预加载；
@@ -107,11 +132,50 @@ RemapPlan PlanRemap(const RemapRequest& request,const StageNameFn& name) {
         SortUnique(plan.propObjsetStages);
         plan.loadIndices=std::move(kept);
     }
-    plan.loadIndices.push_back(request.target);
+    for(const int32_t t:plan.targets) plan.loadIndices.push_back(t);
     SortUnique(plan.loadIndices);
-
-    plan.changed=plan.fieldStages!=request.fieldStages || plan.loadIndices!=request.loadIndices;
+    appendPool();
     return plan;
+}
+
+std::vector<int32_t> DistinctSourceStages(const std::vector<int32_t>& fieldStages,const StageNameFn& name) {
+    std::vector<int32_t> out;
+    for(const int32_t s:fieldStages) {
+        if(s<0 || IsAet2dBackStage(name(s))) continue;
+        if(std::find(out.begin(),out.end(),s)==out.end()) out.push_back(s);
+    }
+    return out;
+}
+
+HotSwitchFields PlanHotSwitch(const std::vector<int32_t>& originalStages,const std::vector<int32_t>& plannedStages,
+                              const std::vector<uint8_t>& plannedReplaced,int32_t hotStage,const StageNameFn& name) {
+    HotSwitchFields out;
+    if(hotStage<0) {
+        out.fieldStages=plannedStages;
+        out.fieldReplaced=plannedReplaced;
+        out.fieldReplaced.resize(out.fieldStages.size(),0);
+        return out;
+    }
+    out.fieldStages=plannedStages;
+    out.fieldStages.resize(originalStages.size(),-1);
+    out.fieldReplaced.assign(originalStages.size(),0);
+    for(size_t i=0;i<originalStages.size();++i) {
+        const int32_t s=originalStages[i];
+        if(s<0 || IsAet2dBackStage(name(s))) { out.fieldStages[i]=s; continue; }
+        out.fieldStages[i]=hotStage;
+        out.fieldReplaced[i]=hotStage!=s ? 1 : 0;
+    }
+    return out;
+}
+
+std::vector<int32_t> SelectHotPool(const std::vector<int32_t>& candidates,size_t maxCount) {
+    std::vector<int32_t> out;
+    for(const int32_t c:candidates) {
+        if(out.size()>=maxCount) break;
+        if(c<0 || std::find(out.begin(),out.end(),c)!=out.end()) continue;
+        out.push_back(c);
+    }
+    return out;
 }
 
 TargetStageAuthPlan SelectTargetStageAuth3d(std::string_view targetStageName,

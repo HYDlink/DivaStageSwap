@@ -108,6 +108,44 @@ bool ParsePvSlotKey(const std::string& key,PvSlotKey& out) {
     return false;
 }
 
+// 解析逐个映射键 pv.<id>.stage.<源舞台>（key 已转小写，源舞台名转回大写）。
+bool ParsePvStageKey(const std::string& key,PvStageKey& out) {
+    if(key.rfind("pv.",0)!=0) return false;
+    const size_t dot1=key.find('.',3);
+    if(dot1==std::string::npos || dot1==3) return false;
+    const std::string idStr=key.substr(3,dot1-3);
+    char* end=nullptr;
+    const long id=std::strtol(idStr.c_str(),&end,10);
+    if(!end || *end!='\0' || id<=0 || id>=1000000) return false;
+    constexpr std::string_view kStage=".stage.";
+    if(key.compare(dot1,kStage.size(),kStage)!=0) return false;
+    const std::string src=Upper(Trim(std::string_view(key).substr(dot1+kStage.size())));
+    if(src.empty() || src.find_first_of(" \t,")!=std::string::npos) return false;
+    out=PvStageKey{static_cast<int32_t>(id),src};
+    return true;
+}
+
+std::vector<std::string> ParseNameList(const std::string& value) {
+    std::vector<std::string> out;
+    std::string v=value;
+    std::replace(v.begin(),v.end(),'|',',');
+    size_t start=0;
+    while(start<=v.size()) {
+        const size_t comma=v.find(',',start);
+        const std::string item=Upper(Trim(std::string_view(v).substr(start,comma==std::string::npos?std::string::npos:comma-start)));
+        if(!item.empty() && std::find(out.begin(),out.end(),item)==out.end()) out.push_back(item);
+        if(comma==std::string::npos) break;
+        start=comma+1;
+    }
+    return out;
+}
+
+std::string JoinNames(const std::vector<std::string>& names) {
+    std::string out;
+    for(const auto& n:names) { if(!out.empty()) out+=","; out+=n; }
+    return out;
+}
+
 // 解析全局全曲槽位键 shared.<a..z>。
 bool ParseSharedSlotKey(const std::string& key,int& outIndex) {
     if(key.rfind("shared.",0)!=0) return false;
@@ -118,7 +156,8 @@ bool IsMappingKey(const std::string& key) {
     int32_t id=0;
     PvSlotKey psk;
     int sharedIdx=0;
-    return ParsePvKey(key,id) || ParsePvSlotKey(key,psk) || ParseSharedSlotKey(key,sharedIdx);
+    PvStageKey stageKey;
+    return ParsePvKey(key,id) || ParsePvSlotKey(key,psk) || ParseSharedSlotKey(key,sharedIdx) || ParsePvStageKey(key,stageKey);
 }
 
 std::vector<std::string> BuildMappingLines(const SwapSettings& s) {
@@ -133,6 +172,10 @@ std::vector<std::string> BuildMappingLines(const SwapSettings& s) {
     for(const auto& [key,o]:s.perPvSlot) {
         if(key.pvId<=0 || !key.slot.IsValid()) continue;
         lines.push_back("pv."+std::to_string(key.pvId)+"."+FormatSlotKey(key.slot)+" = "+FormatPvValue(o));
+    }
+    for(const auto& [key,dst]:s.perSource) {
+        if(key.pvId<=0 || key.source.empty()) continue;
+        lines.push_back("pv."+std::to_string(key.pvId)+".stage."+key.source+" = "+(dst.empty()?std::string("none"):dst));
     }
     return lines;
 }
@@ -192,6 +235,7 @@ std::vector<std::pair<std::string,std::string>> ScalarValues(const SwapSettings&
         {"lighting",LightingName(s.lighting)},
         {"hide_scene_auth3d",Bool(s.hideSceneAuth3d)},
         {"hide_light_auth3d",Bool(s.hideLightAuth3d)},
+        {"hide_original_effects",Bool(s.hideOriginalEffects)},
         {"keep_original_items",Bool(s.keepOriginalItems)},
         {"verbose_log",Bool(s.verboseLog)},
         {"hotkey",s.hotkey},
@@ -199,8 +243,17 @@ std::vector<std::pair<std::string,std::string>> ScalarValues(const SwapSettings&
         {"language",s.language},
         {"ui_color_output",s.uiColorOutput},
         {"font_size",FormatFloat(s.fontSize)},
+        {"ui_scale",FormatFloat(s.uiScale)},
         {"show_badge",Bool(s.showBadge)},
         {"auto_open_on_confirm",Bool(s.autoOpenOnConfirm)},
+        {"favorites",JoinNames(s.favorites)},
+        {"hot_switch",Bool(s.hotSwitch)},
+        {"hot_switch_pool",std::to_string(s.hotSwitchPool)},
+        {"hot_next_hotkey",s.hotNextHotkey},
+        {"hot_prev_hotkey",s.hotPrevHotkey},
+        {"thumbnail_capture",s.thumbnailCapture},
+        {"thumbnail_studio",Bool(s.thumbnailStudio)},
+        {"thumbnail_studio_batch",std::to_string(s.thumbnailStudioBatch)},
     };
 }
 }
@@ -215,11 +268,48 @@ bool KeepOriginalText(std::string_view stage) {
 bool IsKeepOriginal(std::string_view stage) { return KeepOriginalText(stage); }
 
 size_t CountConfiguredOverrides(const SwapSettings& s) {
-    return s.perPv.size()+s.perPvSlot.size()+s.perSharedSlot.size();
+    return s.perPv.size()+s.perPvSlot.size()+s.perSharedSlot.size()+s.perSource.size();
+}
+
+std::vector<std::pair<std::string,std::string>> SourceMappingsFor(const SwapSettings& s,int32_t pvId) {
+    std::vector<std::pair<std::string,std::string>> out;
+    if(!s.enabled) return out;
+    for(auto it=s.perSource.lower_bound(PvStageKey{pvId,{}});it!=s.perSource.end() && it->first.pvId==pvId;++it)
+        out.emplace_back(it->first.source,it->second);
+    return out;
+}
+
+bool HasSourceMappings(const SwapSettings& s,int32_t pvId) {
+    const auto it=s.perSource.lower_bound(PvStageKey{pvId,{}});
+    return it!=s.perSource.end() && it->first.pvId==pvId;
+}
+
+bool IsFavorite(const SwapSettings& s,std::string_view stage) {
+    const auto up=Upper(Trim(stage));
+    return std::find(s.favorites.begin(),s.favorites.end(),up)!=s.favorites.end();
+}
+
+bool ToggleFavorite(SwapSettings& s,std::string_view stage) {
+    const auto up=Upper(Trim(stage));
+    if(up.empty()) return false;
+    const auto it=std::find(s.favorites.begin(),s.favorites.end(),up);
+    if(it!=s.favorites.end()) { s.favorites.erase(it); return false; }
+    s.favorites.push_back(up);
+    return true;
 }
 
 bool HasAnyMappings(const SwapSettings& s) {
-    return !IsKeepOriginal(s.targetStage) || CountConfiguredOverrides(s)>0;
+    return !IsKeepOriginal(s.targetStage) || CountConfiguredOverrides(s)>0 || !s.favorites.empty();
+}
+
+bool SettingsTextHasKey(std::string_view text,std::string_view key) {
+    std::istringstream in{std::string(text)};
+    std::string line;
+    while(std::getline(in,line)) {
+        if(!line.empty() && line.back()=='\r') line.pop_back();
+        if(SplitLine(line).key==key) return true;
+    }
+    return false;
 }
 
 std::string FormatSlotKey(SlotRef slot) {
@@ -326,12 +416,14 @@ SwapSettings ParseSettings(std::string_view text) {
         int32_t id=0;
         PvSlotKey psk;
         int sharedIdx=0;
+        PvStageKey stageKey;
         if(key=="enabled") s.enabled=ParseBool(value,s.enabled);
         else if(key=="target_stage") s.targetStage=Upper(value);
         else if(key=="scope") s.scope=Lower(value)=="main" ? SwapScope::Main : SwapScope::All;
         else if(key=="lighting") s.lighting=Lower(value)=="original" ? LightingMode::Original : LightingMode::Target;
         else if(key=="hide_scene_auth3d") s.hideSceneAuth3d=ParseBool(value,s.hideSceneAuth3d);
         else if(key=="hide_light_auth3d") s.hideLightAuth3d=ParseBool(value,s.hideLightAuth3d);
+        else if(key=="hide_original_effects") s.hideOriginalEffects=ParseBool(value,s.hideOriginalEffects);
         else if(key=="keep_original_items") s.keepOriginalItems=ParseBool(value,s.keepOriginalItems);
         else if(key=="verbose_log") s.verboseLog=ParseBool(value,s.verboseLog);
         else if(key=="hotkey") { const auto hk=ParseHotkey(value); if(hk.valid) s.hotkey=FormatHotkey(hk); }
@@ -345,8 +437,40 @@ SwapSettings ParseSettings(std::string_view text) {
             const float v=std::strtof(value.c_str(),nullptr);
             if(std::isfinite(v) && v>=12.0f && v<=40.0f) s.fontSize=v;
         }
+        else if(key=="ui_scale") {
+            const auto low=Lower(value);
+            if(low=="auto" || low=="0") s.uiScale=0.0f;
+            else {
+                const float v=std::strtof(value.c_str(),nullptr);
+                if(std::isfinite(v) && v>=0.75f && v<=2.50f) s.uiScale=v;
+            }
+        }
         else if(key=="show_badge") s.showBadge=ParseBool(value,s.showBadge);
         else if(key=="auto_open_on_confirm") s.autoOpenOnConfirm=ParseBool(value,s.autoOpenOnConfirm);
+        else if(key=="favorites") s.favorites=ParseNameList(value);
+        else if(key=="hot_switch") s.hotSwitch=ParseBool(value,s.hotSwitch);
+        else if(key=="hot_switch_pool") {
+            char* end=nullptr;
+            const long v=std::strtol(value.c_str(),&end,10);
+            if(end && *end=='\0' && !value.empty()) s.hotSwitchPool=static_cast<int>(std::clamp(v,0L,8L));
+        }
+        else if(key=="hot_next_hotkey") { const auto hk=ParseHotkey(value); s.hotNextHotkey=hk.valid?FormatHotkey(hk):std::string(); }
+        else if(key=="hot_prev_hotkey") { const auto hk=ParseHotkey(value); s.hotPrevHotkey=hk.valid?FormatHotkey(hk):std::string(); }
+        else if(key=="thumbnail_capture") {
+            const auto low=Lower(value);
+            if(low=="pv" || low=="always" || low=="off") s.thumbnailCapture=low;
+        }
+        else if(key=="thumbnail_studio") s.thumbnailStudio=ParseBool(value,s.thumbnailStudio);
+        else if(key=="thumbnail_studio_batch") {
+            char* end=nullptr;
+            const long v=std::strtol(value.c_str(),&end,10);
+            if(end && *end=='\0' && !value.empty()) s.thumbnailStudioBatch=static_cast<int>(std::clamp(v,1L,16L));
+        }
+        else if(ParsePvStageKey(key,stageKey)) {
+            const auto dst=Upper(Trim(value));
+            if(dst.empty()) s.perSource.erase(stageKey); // 空值 = 未设置
+            else s.perSource[stageKey]=KeepOriginalText(dst)?std::string("none"):dst;
+        }
         else if(ParsePvKey(key,id)) s.perPv[id]=ParsePvValue(value);
         else if(ParsePvSlotKey(key,psk)) s.perPvSlot[psk]=ParsePvValue(value);
         else if(ParseSharedSlotKey(key,sharedIdx)) s.perSharedSlot[sharedIdx]=ParsePvValue(value);
@@ -367,11 +491,19 @@ SwapSettings LoadCombinedSettings(const fs::path& localPath,const fs::path& clou
     if(cloudPath.empty()) return s;
     std::error_code ec;
     if(!fs::exists(cloudPath,ec)) return s;
-    const SwapSettings cloud=LoadSettings(cloudPath);
+    std::string text;
+    {
+        std::ifstream in(cloudPath,std::ios::binary);
+        if(in) { std::ostringstream buf; buf<<in.rdbuf(); text=buf.str(); }
+    }
+    const SwapSettings cloud=ParseSettings(text);
+    // 收藏随云存档同步；旧版云存档还没有 favorites 键时沿用本地，下次保存时写入云存档。
+    if(SettingsTextHasKey(text,"favorites")) s.favorites=cloud.favorites;
     s.targetStage=cloud.targetStage;
     s.perPv=cloud.perPv;
     s.perPvSlot=cloud.perPvSlot;
     s.perSharedSlot=cloud.perSharedSlot;
+    s.perSource=cloud.perSource;
     return s;
 }
 
@@ -380,6 +512,8 @@ std::string FormatMappingsText(const SwapSettings& s) {
     out<<"; DivaStageSwap 舞台映射云存档（与游戏存档同目录，支持 Steam Cloud 自动同步）\r\n";
     out<<"; DivaStageSwap stage mappings (stored in Steam save directory for Steam Cloud sync)\r\n";
     out<<"target_stage = "<<s.targetStage<<"\r\n";
+    out<<"; 收藏的舞台（按收藏顺序）／Favorite stages\r\n";
+    out<<"favorites = "<<JoinNames(s.favorites)<<"\r\n";
     out<<"\r\n";
     out<<kPvSectionMarker<<"（面板保存时自动重写）／Per-song & slot settings ====\r\n";
     for(const auto& line:BuildMappingLines(s)) out<<line<<"\r\n";
@@ -447,6 +581,21 @@ bool SaveSettings(const fs::path& path,const SwapSettings& settings) {
     return WriteTextAtomic(path,UpdateSettingsText(original,settings));
 }
 
+LegacyCloudMigration MigrateLegacyCloudFile(const fs::path& localPath,const fs::path& legacyPath,const fs::path& cloudPath) {
+    std::error_code ec;
+    if(legacyPath.empty() || cloudPath.empty() || !fs::exists(legacyPath,ec)) return LegacyCloudMigration::None;
+    LegacyCloudMigration result=LegacyCloudMigration::Superseded;
+    if(!fs::exists(cloudPath,ec)) {
+        if(!SaveCloudMappings(cloudPath,LoadCombinedSettings(localPath,legacyPath))) return LegacyCloudMigration::Failed;
+        result=LegacyCloudMigration::Migrated;
+    }
+    fs::path backup=legacyPath;
+    backup+=L".migrated";
+    fs::remove(backup,ec);
+    fs::rename(legacyPath,backup,ec); // 改名失败也无妨：下次启动按 Superseded 再试
+    return result;
+}
+
 bool SaveCloudMappings(const fs::path& cloudPath,const SwapSettings& settings) {
     if(cloudPath.empty()) return false;
     return WriteTextAtomic(cloudPath,FormatMappingsText(settings));
@@ -459,10 +608,15 @@ std::string FormatSettings(const SwapSettings& s) {
        <<" 单曲设置="<<s.perPv.size()
        <<" 槽位绑定="<<s.perPvSlot.size()
        <<" 全局槽位="<<s.perSharedSlot.size()
+       <<" 逐个映射="<<s.perSource.size()
+       <<" 收藏="<<s.favorites.size()
+       <<" 热切="<<Bool(s.hotSwitch)<<"/"<<s.hotSwitchPool
+       <<" 缩略图="<<s.thumbnailCapture<<(s.thumbnailStudio?"+摄影棚/每批"+std::to_string(s.thumbnailStudioBatch):std::string())
        <<" scope="<<ScopeName(s.scope)
        <<" lighting="<<LightingName(s.lighting)
        <<" hide_scene_auth3d="<<Bool(s.hideSceneAuth3d)
        <<" hide_light_auth3d="<<Bool(s.hideLightAuth3d)
+       <<" hide_original_effects="<<Bool(s.hideOriginalEffects)
        <<" hotkey="<<s.hotkey;
     return out.str();
 }

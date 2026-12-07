@@ -152,7 +152,7 @@ std::string ReadAll(const std::filesystem::path& p) {
 }
 
 // 由真实 pv_field.txt（可多份）与舞台名表构建与运行时同构的目录，供离线截图。
-std::shared_ptr<diva::stageswap::StageCatalog> BuildCatalog(const std::vector<std::filesystem::path>& fields,const std::filesystem::path& stageNames,const std::filesystem::path& reference) {
+std::shared_ptr<diva::stageswap::StageCatalog> BuildCatalog(const std::vector<std::filesystem::path>& fields,const std::filesystem::path& stageNames,const std::filesystem::path& reference,const std::filesystem::path& aliases) {
     using namespace diva::stageswap;
     auto cat=std::make_shared<StageCatalog>();
     std::map<std::string,int32_t> byName;
@@ -184,7 +184,7 @@ std::shared_ptr<diva::stageswap::StageCatalog> BuildCatalog(const std::vector<st
         for(const auto& [f,st]:map) s.fieldStages[static_cast<size_t>(f)]=st;
         cat->songs.push_back(std::move(s));
     }
-    FinalizeCatalog(*cat,ref);
+    FinalizeCatalog(*cat,ref,aliases.empty()?std::map<std::string,std::string>{}:ParseStageAliases(ReadAll(aliases)));
     cat->ready=true;
     cat->generation=1;
     return cat;
@@ -200,12 +200,12 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
     GetModuleFileNameW(nullptr,exePath,32768);
     std::filesystem::path home=std::filesystem::path(exePath).parent_path();
     std::filesystem::path output=std::filesystem::current_path()/"artifacts/preview.png";
-    std::filesystem::path game,bridge,stageNames,reference;
+    std::filesystem::path game,bridge,stageNames,reference,aliases;
     std::vector<std::filesystem::path> fieldFiles;
     bool smoke=false,confirm=false;
     int tab=0,width=1920,height=1080;
     int32_t pv=45;
-    std::string language,theme,select,search;
+    std::string language,theme,select,search,favorites,perSource,hot,studioMode;
     for(int i=1;i<argc;++i) {
         std::wstring arg=argv[i];
         auto next=[&]{ return std::wstring(argv[++i]); };
@@ -225,6 +225,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
             else if(arg==L"--tab") tab=std::stoi(next());
             else if(arg==L"--select") select=diva::Utf8(next());
             else if(arg==L"--search") search=diva::Utf8(next());
+            else if(arg==L"--aliases") aliases=next();
+            else if(arg==L"--favorites") favorites=diva::Utf8(next());   // 逗号分隔舞台名
+            else if(arg==L"--per-source") perSource=diva::Utf8(next()); // 源舞台名：进入逐个映射模式
+            else if(arg==L"--hot") hot=diva::Utf8(next());
+            else if(arg==L"--studio") studioMode=diva::Utf8(next());      // running | finished | waiting：模拟摄影棚进度条              // 模拟 PV 播中：已预加载舞台，逗号分隔（第一个为原曲）
             else if(arg==L"--size") { const auto s=next(); swscanf_s(s.c_str(),L"%dx%d",&width,&height); }
         }
     }
@@ -232,7 +237,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
 
     diva::InitLocale(home,language);
     if(const auto parsedTheme=diva::ParseUiTheme(theme)) diva::SetUiTheme(*parsedTheme);
-    const auto catalog=BuildCatalog(fieldFiles,stageNames,reference);
+    const auto catalog=BuildCatalog(fieldFiles,stageNames,reference,aliases);
 
     WNDCLASSW wc{};
     wc.lpfnWndProc=PreviewWindow;
@@ -273,16 +278,55 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
     host.view.settings.perPv[45]=ss::PvOverride{"STGNS001",ss::SwapScope::All};
     host.view.settings.perPv[1]=ss::PvOverride{"STGD2NS050",ss::SwapScope::Main};
     host.view.settings.perPv[201]=ss::PvOverride{"none",std::nullopt};
-    host.view.saveSettings=[](const ss::SwapSettings&){ return true; };
     std::atomic<int> loading{0};
+    host.view.saveSettings=[](const ss::SwapSettings&){ return true; };
+    for(size_t a=0;a<favorites.size();) {
+        const size_t b=favorites.find(',',a);
+        const auto name=favorites.substr(a,b==std::string::npos?std::string::npos:b-a);
+        if(!name.empty()) ss::ToggleFavorite(host.view.settings,name);
+        if(b==std::string::npos) break;
+        a=b+1;
+    }
+    // --hot：模拟 PV 播放中的热切状态（只读快照；请求只记录到日志）。
+    ss::HotSwitchState hotState;
+    if(!hot.empty()) {
+        hotState.inPv=true; hotState.started=true; hotState.available=true; hotState.pvId=pv; hotState.hotStage=-1;
+        bool first=true;
+        for(size_t a=0;a<=hot.size();) {
+            const size_t b=hot.find(',',a);
+            const auto name=hot.substr(a,b==std::string::npos?std::string::npos:b-a);
+            if(const auto* st=catalog->FindStageByName(name)) {
+                ss::HotSwitchStage e; e.stage=st->index; e.ready=true; e.original=first; e.pool=!first;
+                if(first) hotState.displayedStage=st->index;
+                hotState.stages.push_back(e);
+                first=false;
+            }
+            if(b==std::string::npos) break;
+            a=b+1;
+        }
+        hotState.available=hotState.stages.size()>1;
+    }
+    host.view.readHotSwitch=[&hotState]{ return hotState; };
+    ss::StudioState studio;
+    studio.supported=true;
+    if(studioMode=="running") { studio.running=true; studio.total=1010; studio.done=318; studio.failed=4; studio.batchIndex=41; studio.batchCount=127; studio.current="STGPV239S01"; studio.startTick=GetTickCount64()-14*60*1000; }
+    else if(studioMode=="finished") { studio.finished=true; studio.total=1010; studio.done=996; studio.failed=14; }
+    else if(studioMode=="waiting") studio.waitingStart=true;
+    if(!studioMode.empty()) host.view.settings.thumbnailStudio=true;
+    host.view.readStudio=[studio]{ return studio; };
+    host.view.requestHotSwitch=[&hotState](int32_t stage){ hotState.hotStage=stage; if(stage>=0) hotState.displayedStage=stage; return true; };
+    host.view.peekThumbnail=[&](const std::string& stage){ auto img=host.thumbnails.Peek(host.device,stage); if(img.loading) ++loading; return img; };
+    host.view.thumbnailSource=[&](const std::string& stage){ return host.thumbnails.SourceOf(stage); };
+    host.view.thumbnailCounts=[&]{ return std::pair<size_t,size_t>{host.thumbnails.PackCount(),host.thumbnails.CacheCount()}; };
     host.view.readCatalog=[catalog]{ return std::shared_ptr<const ss::StageCatalog>(catalog); };
     // --confirm：模拟选歌确认后的模式选择窗口（状态 8），面板应以旁观模式自动弹出。
-    host.view.readSongSelect=[pv,confirm]{ ss::SongSelectState s; s.inSongSelect=!confirm; s.confirming=confirm; s.selectorState=confirm?8:6; s.pvId=pv; return s; };
+    host.view.readSongSelect=[pv,confirm,hot]{ ss::SongSelectState s; s.inSongSelect=!confirm && hot.empty(); s.confirming=confirm; s.selectorState=confirm?8:6; s.pvId=pv; return s; };
     host.view.peekPreview=[&](int32_t id){ auto img=host.previewCache.Peek(host.device,id); if(img.loading) ++loading; return img; };
     host.view.readLastSwap=[pv]{ ss::LastSwap l; l.valid=true; l.pvId=pv; l.target="STGNS001"; l.replacedFields=20; l.totalFields=25; return l; };
     host.view.readStatus=[]{ ss::RuntimeStatus s; s.buildSupported=true; s.hooksInstalled=true; return s; };
     if(const auto parsedTheme=diva::ParseUiTheme(theme)) { diva::SetUiTheme(*parsedTheme); host.view.styleDirty=true; }
-    host.view.open=tab>=0 && !confirm;
+    host.view.open=(tab>=0 && !confirm) || !hot.empty();
+    if(!perSource.empty()) if(const auto* st=catalog->FindStageByName(perSource)) host.view.PreviewPerSource(st->index);
     host.view.PreviewTab(std::max(tab,0));
     if(!search.empty()) host.view.PreviewSearch(search);
 

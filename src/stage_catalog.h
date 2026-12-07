@@ -36,7 +36,12 @@ struct CatalogStage {
     std::string variant;    // _SNOW/_RAIN/_CLONE 等后缀（不含下划线）
     std::vector<int32_t> usedBy;  // 使用该舞台的 PV（按编号排序）
     int32_t previewPv=-1;   // 预览图采用哪首歌的选曲背景：ownerPv，否则第一个使用者
-    std::string key;        // 检索键
+    // 主标题用哪首歌：ownerPv 在 pv_db 中存在时为 ownerPv；否则（跨编号 / F2nd 舞台，如 PV28 实机用 STGPV711S01）
+    // 取第一首实际使用该舞台的歌；通用舞台取代表曲目（第一首使用者）；都没有为 -1。
+    int32_t titlePv=-1;
+    std::string alias;      // 可选舞台别名（stage_aliases.toml），非空时作主标题
+    std::string key;        // 检索键（内部名）
+    std::string aliasKey;   // 检索键（别名，权重高于内部名）
 };
 
 struct StageCatalog {
@@ -58,10 +63,17 @@ struct SongReference {
 // 参数 text 为参照表全文；解析 “PVID = "别名" # 原名 | 英文名 | Mod译名 | 来源” 行。
 std::map<int32_t,SongReference> ParseSongReference(std::string_view text);
 
+// 舞台别名表（mods/DivaStageSwap/stage_aliases.toml，可选、只读）：每行 “STGPV239S01 = "机场"”，# 开头为注释。
+// 键转大写；值可用 | 分隔多个别名，第一个作主标题，其余只参与检索。
+std::map<std::string,std::string> ParseStageAliases(std::string_view text);
+
 // 名称解析：STGPV045S01 / STGD2PV218S02_SNOW / STGNS001 / STGD2NS050 / STGAETBACK。
 void ClassifyStageName(CatalogStage& stage);
 // 计算派生字段（主舞台、开场舞台、使用者、预览来源、检索键）。stages 必须已填 index/name。
-void FinalizeCatalog(StageCatalog& catalog,const std::map<int32_t,SongReference>& reference={});
+void FinalizeCatalog(StageCatalog& catalog,const std::map<int32_t,SongReference>& reference={},
+                     const std::map<std::string,std::string>& stageAliases={});
+// 别名的第一项（主标题用）。
+std::string PrimaryAlias(std::string_view aliases);
 
 // ---- 检索（与 DivaInGameSearch 一致的规范化：NFKC、小写、片假名→平假名、去分隔符、假名转罗马音） ----
 std::string NormalizeSearch(std::string_view text);
@@ -71,9 +83,12 @@ struct StageHit {
     int32_t stage=-1;
     int score=0;
     int32_t viaPv=-1;   // 因哪首歌匹配（歌曲名命中时为该歌曲）
+    bool favorite=false; // 收藏舞台
 };
 enum class StageFilter { All, SongStages, Common };
 // 在舞台目录中检索：空查询返回全部；歌曲名/读音/别名/PV 编号命中时返回该歌曲用到的所有舞台。
-std::vector<StageHit> SearchStages(const StageCatalog& catalog,std::string_view query,StageFilter filter);
+// favorites 为收藏舞台下标（收藏顺序）：空查询时按收藏顺序置顶；有查询时同分的收藏舞台排在前面。
+std::vector<StageHit> SearchStages(const StageCatalog& catalog,std::string_view query,StageFilter filter,
+                                   const std::vector<int32_t>& favorites={});
 
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,6 +14,9 @@ enum class LightingMode { Target=0, Original=1 };
 
 using StageNameFn=std::function<std::string(int32_t)>;
 
+// TaskStage 舞台槽位上限（ReDIVA TASK_STAGE_STAGE_COUNT）；预加载列表不得超过。
+constexpr size_t kTaskStageSlots=37;
+
 struct RemapRequest {
     std::vector<int32_t> fieldStages;  // 每个 field 的 stage_index（-1 表示无舞台）
     std::vector<int32_t> loadIndices;  // pv_game 收集到的 stage_indices（已排序去重）
@@ -20,6 +24,11 @@ struct RemapRequest {
     SwapScope scope=SwapScope::All;
     bool keepReplacedLoaded=false;     // 被替换的原舞台是否仍预加载（不屏蔽场景 Auth3D 时需要其对象集）
     bool keepOriginalItems=true;       // 保留原曲道具（HRC 与已知舞台内嵌道具需要保留对应对象集）
+    // 按源舞台逐个映射：源舞台 → 目标舞台（目标 <0 表示该源舞台保持原样）；优先于 target/scope。
+    std::map<int32_t,int32_t> perSource;
+    // 播中热切候选池（按优先级）：只追加预加载，不改 field；总数受 maxLoaded 限制。
+    std::vector<int32_t> extraPreload;
+    size_t maxLoaded=kTaskStageSlots;
 };
 
 struct RemapPlan {
@@ -29,6 +38,8 @@ struct RemapPlan {
     std::vector<int32_t> loadIndices;   // 改写后的预加载列表（已排序去重）
     std::vector<int32_t> replacedStages; // 被替换掉的原舞台（排序去重）
     std::vector<int32_t> propObjsetStages; // 为保留原曲舞台内嵌道具而额外保留预加载的原舞台
+    std::vector<int32_t> targets;       // 实际用到的替换目标舞台（排序去重）
+    std::vector<int32_t> poolStages;    // 因热切候选而追加预加载的舞台（按请求顺序）
 };
 
 // 2D 背景舞台（spr_set_back 用的 STGAETBACK）不参与替换。
@@ -47,6 +58,21 @@ bool IsSceneAuth3dName(std::string_view auth3dName,bool keepOriginalItems=false)
 int32_t FindMainStage(const std::vector<int32_t>& fieldStages,const StageNameFn& name);
 
 RemapPlan PlanRemap(const RemapRequest& request,const StageNameFn& name);
+
+// 本曲按首次出现顺序排列的 3D 源舞台（排除 -1 与 STGAETBACK），供“逐个映射”列出“主舞台 / 舞台 2 …”。
+std::vector<int32_t> DistinctSourceStages(const std::vector<int32_t>& fieldStages,const StageNameFn& name);
+
+// 播中热切：hotStage>=0 时把原曲每个 3D 舞台场（非空、非 2D 背景）都显示为 hotStage，
+// 与原曲舞台相同的场不算替换；hotStage<0 时恢复播前计划。
+struct HotSwitchFields {
+    std::vector<int32_t> fieldStages;
+    std::vector<uint8_t> fieldReplaced;
+};
+HotSwitchFields PlanHotSwitch(const std::vector<int32_t>& originalStages,const std::vector<int32_t>& plannedStages,
+                              const std::vector<uint8_t>& plannedReplaced,int32_t hotStage,const StageNameFn& name);
+
+// 从候选（收藏顺序）中取前 maxCount 个有效、未重复的舞台作为热切预加载池。
+std::vector<int32_t> SelectHotPool(const std::vector<int32_t>& candidates,size_t maxCount);
 
 // 目标舞台的常驻场景/灯光 Auth3D 挑选（用于修复仅靠静态 stage_data 时地板/天空/灯光缺失的舞台，如 STGPV239S01）。
 struct StageFieldAuthSample {

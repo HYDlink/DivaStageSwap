@@ -198,6 +198,7 @@ const char* UiThemeName(UiTheme theme) { return theme==UiTheme::Pearl?"pearl":"c
 UiTheme CurrentUiTheme() { return currentTheme; }
 const UiPalette& Palette() { return currentTheme==UiTheme::Pearl?kPearl:kClassic; }
 void ApplyUiTheme(ImGuiStyle& style) {
+    style=ImGuiStyle{};
     if(currentTheme==UiTheme::Pearl) ApplyPearl(style); else ApplyClassic(style);
 }
 

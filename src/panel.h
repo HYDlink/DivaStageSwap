@@ -4,6 +4,7 @@
 #include "settings.h"
 #include "stage_catalog.h"
 #include "stage_preview.h"
+#include "stage_thumbnail.h"
 #include <imgui.h>
 #include <filesystem>
 #include <functional>
@@ -14,8 +15,8 @@
 namespace diva::stageswap {
 namespace fs=std::filesystem;
 
-// 参数 size 为字号；建立字体图集并套用当前主题。
-void SetupStyle(float size);
+// 参数 size 为实际像素字号，uiScale 为样式缩放倍率（按分辨率自动缩放 × 用户自定义缩放）。
+void SetupStyle(float size,float uiScale=1.0f);
 
 // 独立面板：选曲界面右侧，按当前歌曲选择目标舞台（整首换 / 只换主舞台），写回 settings.ini。
 class Panel {
@@ -23,9 +24,12 @@ public:
     fs::path home,game;
     SwapSettings settings;   // 面板持有的设置副本，保存时整体写回
     ParsedHotkey hotkey;
+    ParsedHotkey hotNext,hotPrev;   // 播中热切轮切（默认 Ctrl+F7 / Ctrl+Shift+F7）
     std::string uiOutputMode="auto";
     float uiWhiteNits=0.0f;
     float fontSize=19.0f;
+    float uiScaleEffective=1.0f;  // 当前生效的最终缩放倍率（autoScale * settings.uiScale）
+    float builtScale=0.0f;        // 上一次构建字体图集时的缩放倍率
     bool open=false;
     // 旁观模式：自动弹出时键盘/手柄仍归游戏；鼠标在面板上或正在输入文字时才归面板。
     bool passive=false;
@@ -54,6 +58,14 @@ public:
     std::function<SwapSettings()> loadSettings;
     std::function<bool(const SwapSettings&)> saveSettings;
     std::function<void(const std::string&)> diagnostic;
+    // 二期：舞台缩略图与播中热切。
+    std::function<PreviewImage(const std::string&)> peekThumbnail;
+    std::function<ThumbnailSource(const std::string&)> thumbnailSource;
+    std::function<bool(const std::string&)> thumbnailBlank;
+    std::function<std::pair<size_t,size_t>()> thumbnailCounts; // 预置 / 本地补抓
+    std::function<HotSwitchState()> readHotSwitch;
+    std::function<bool(int32_t)> requestHotSwitch;
+    std::function<StudioState()> readStudio;
 
     void ReloadSettings();
     bool ShouldDrawBadge();
@@ -69,25 +81,37 @@ public:
     void RequestQuickApply(bool demoteAfter);
     void RequestQuickRestore(bool demoteAfter);
     void QueueListMove(int delta) { pendingMove_+=delta; }
-    bool IsStagesTab() const { return tab_==0; }
+    bool IsStagesTab() const { return tab_==0 || hotMode_; }
+    // 收藏当前选中舞台（Ctrl+D）。
+    void RequestToggleFavorite() { pendingToggleFavorite_=true; }
+    // 播中热切：在“按播前设置 + 已预加载舞台”之间轮切（delta=±1），面板关闭时也可用。返回是否已排队。
+    bool HotCycle(int delta);
+    bool InPv() const;
     void OnUserClosed();
     int32_t SourceSong() const { return sourcePv_; }
     // 供离线预览：模拟选中某个舞台、输入检索词、切换页签。
     void PreviewSelect(int32_t stage) { selectedStage_=stage; }
     void PreviewSearch(const std::string& text);
     void PreviewTab(int tab) { tab_=tab; }
+    void PreviewPerSource(int32_t sourceStage) { perSourceMode_=true; sourceStageSel_=sourceStage; }
 
 private:
     void DrawBadge(const SongSelectState& sel,const StageCatalog* cat);
     void DrawWindow(const StageCatalog* cat,const SongSelectState& sel);
-    void DrawSourceHeader(const StageCatalog* cat);
-    void DrawPreview(const StageCatalog* cat,float height);
-    void DrawModeRow(const StageCatalog* cat);
-    void DrawSearchRow(const StageCatalog* cat);
-    void DrawResults(const StageCatalog* cat,float height);
-    void DrawFooter(const StageCatalog* cat);
+    bool DrawStageImage(const StageCatalog* cat,int32_t stageIdx,ImVec2 a,ImVec2 b,float rounding,int32_t fallbackPv=-1);
+    int32_t EffectiveTargetForSource(const StageCatalog* cat,int32_t sourceStage) const;
+    void DrawDualPane(const StageCatalog* cat);
+    void DrawMappingPane(const StageCatalog* cat,float width,bool narrow);
+    void DrawGalleryPane(const StageCatalog* cat,float width,bool focused);
+    void RestoreSourceStage(const StageCatalog* cat,int32_t sourceStage);
     void DrawConfiguredTab(const StageCatalog* cat);
     void DrawOptionsTab();
+    void DrawStudioOverlay(const StudioState& studio);
+    void DrawHotWindow(const StageCatalog* cat,const HotSwitchState& hot);
+    std::vector<int32_t> HotOrder(const StageCatalog* cat,const HotSwitchState& hot) const;
+    std::vector<int32_t> FavoriteIndices(const StageCatalog* cat) const;
+    void ToggleFavorite(const StageCatalog* cat,int32_t stage);
+    std::vector<int32_t> SourceStages(const StageCatalog* cat) const;
     void RefreshResults(const StageCatalog* cat);
     void SyncSelectionForTarget();
     void Apply(const StageCatalog* cat,int32_t stage);
@@ -110,7 +134,18 @@ private:
     int filter_=0;
     int lastFilter_=-1;
     uint64_t lastGeneration_=0;
+    struct GalleryItem {
+        StageHit hit;
+        int32_t groupPv=-1;           // >0 表示同曲折叠后的代表卡片
+        std::vector<int32_t> members; // 该曲包含的全部场景下标
+        bool blank=false;             // 纯黑/暗场缩略图
+    };
     std::vector<StageHit> results_;
+    std::vector<GalleryItem> galleryItems_;
+    bool groupBySong_=true;
+    bool lastGroupBySong_=true;
+    int32_t expandedGroupPv_=-1;
+    int32_t lastExpandedGroupPv_=-1;
     std::string status_;
     bool statusError_=false;
     std::string loggedReason_;
@@ -125,7 +160,20 @@ private:
     bool pendingQuickRestore_=false;
     bool pendingDemoteAfter_=false;
     bool clearImGuiFocus_=false;
+    float uiScaleDraft_=0.0f;
+    bool uiScaleEditing_=false;
     int pendingMove_=0;
+    // 方案 H：焦点自适应伸缩双栏 + 逐条映射
+    bool perSourceMode_=false;     // 兼容 PreviewPerSource 与逐条映射状态
+    bool wholeSongMode_=false;     // 多舞台曲：true = 整首统一替换，false = 按左栏选中源舞台逐条替换
+    bool galleryFocus_=false;      // false = 均衡态（左 40% / 右 60%，2 列），true = 专注刷图态（左 22% / 右 78%，3 列）
+    float leftRatio_=0.40f;        // 左栏当前平滑插值比例
+    int32_t sourceStageSel_=-1;    // 当前选中的源舞台下标
+    bool pendingToggleFavorite_=false;
+    std::vector<std::string> lastFavorites_;
+    bool hotMode_=false;           // 本帧绘制的是 PV 播中热切窗口
+    int32_t hotSelected_=-2;       // 热切窗口选中项（-1 = 按播前设置，-2 = 未选）
+    bool hotScroll_=false;
 };
 
 }

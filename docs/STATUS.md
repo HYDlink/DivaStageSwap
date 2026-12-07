@@ -1,9 +1,13 @@
 # DivaStageSwap 现状与接手说明
 
-> 最后更新：2026-12-06（午间，含实机日志反馈与 HRC 道具修正）。新对话先读本文，再按需读 [README.md](../README.md)、[ACCEPTANCE.md](ACCEPTANCE.md)、[RE_PC103_STAGE.md](RE_PC103_STAGE.md)。
+> 最后更新：2026-12-08（凌晨，已完成摄影棚固定正面镜头/隐藏角色/WebP 编解码、`Auth3d::Light::ctrl` 越界崩溃根治、方案 H 伸缩双栏面板 + 4K 自适应缩放 + 砍掉游玩自动补抓，均已构建通过 4/4 CTest 并部署；摄影棚已实机产出 513+ 张 WebP 缩略图）。新对话先读本文，再按需读 [README.md](../README.md)、[PHASE2_PROPOSAL.md](PHASE2_PROPOSAL.md)、[ACCEPTANCE.md](ACCEPTANCE.md)、[RE_PC103_STAGE.md](RE_PC103_STAGE.md)。
 
 ## 1. 一句话现状
 
+- **2026-12-08 摄影棚稳定化 + 方案 H 面板大重构 + 4K 缩放**：
+  - **摄影棚模式（实机可用，已产出 513+ 张 WebP）**：新增固定正面全景镜头（Hook `UpdateCamera 0x2FA9F0` + 覆写全局 `CameraData 0xCC2B590` + `CalcCameraMatrix 0x2FC3A0`）、隐藏全部角色/阴影/原曲道具（`rob_chara::set_disp_flag 0x4E3890` + `playdata[0..5]`）、静态链接 `libwebp v1.5.0` 直接编码 480×270 WebP（全幅 16:9 构图，单张 6–35 KB）、过滤无歌曲使用的废弃空壳舞台（如缺 `.farc` 的 `STGNS027/028`），并挂接 `Auth3d::Light::ctrl (0x2D2B10)` 过滤越界 `light_id` 彻底根治 `0x432AE0` 访问违例；同时移除游玩/PV 自动补抓，选项页只保留单一摄影棚开关。
+  - **面板方案 H 重构 + 4K 缩放（离线 WARP 验收通过，已部署待实机细调）**：改为焦点自适应伸缩双栏（默认均衡态左 40% / 右 60% 2 列画廊，搜索或点「专注刷图」平滑缩至左 22% / 右 78% 3 列画廊；左栏永不隐藏，单舞台曲竖排大对比、多舞台曲一列一行 `原图 → 目标图` 逐条映射；右栏多列 WebP 卡片画廊 + 独立 `★ 收藏` 标签，打开与点选不乱滚）；新增分辨率自动基准缩放（`DisplaySize.y / 1080`）+ 选项页 `ui_scale`（`0.75x–1.75x`）自定义缩放。
+- **二期 M1–M3**：舞台可读标题与别名检索、舞台收藏、逐个映射 + PV 播中热切已实现并部署。
 - **播前替换（Phase 2 MVP）**：已实机确认可用（用户 2026-12-06 反馈“成了”）。
 - **独立面板（交互第一步）**：已部署，**实机日志证明可用**（多首歌通过面板保存并替换成功、恢复原舞台正常、运行时目录可读）。
 - **选歌确认时自动弹出面板**：**实机已核对**，确认 6→7→8、取消 8→6、开始游戏 8→6→10→-1。
@@ -24,8 +28,14 @@
 | 选歌确认自动弹出（旁观模式） | 状态值实机已核对 | 旁观模式的输入手感待用户反馈 |
 | 保留原曲手持道具（HRC 与舞台内嵌道具） | **实机可用** | 局部 `RawVecI32` 提交 `TaskStage`，保留原曲 `stage_indices` 供 HRC 加载；`keep_original_items` 开启时放行 `STG*_HRC_*` 及 `STGPV711S01_EFF_105` 并按需保留对象集；面板选项页已接开关 |
 | 输入隔离 | 完成，待实机 | Hook `GetInputState 0x2AC970`（与 DEMS/DIGS 同一入口，Detours 链式共存） |
-| 舞台缩略图批量生成（预览方案 2） | **未开始** | 用户希望后续做：给每个舞台渲染专属缩略图，替代“借用歌曲选曲背景” |
-| Phase 3 播中热切 / 按源舞台映射 | **未开始** | 入口见 `RE_PC103_STAGE.md` 第 7 节 |
+| 二期 M1 舞台命名与别名检索 | 完成，待实机 | 主标题：别名 > 本主歌名 > 第一首实际使用者（跨编号 / F2nd）> 通用舞台“代表曲 等 N 曲 · 通用舞台 n”；别名表 `stage_aliases.toml`（可选） |
+| 二期 M2 舞台收藏 | 完成，待实机 | 行尾星标 / `Ctrl+D`；未搜索时置顶并画分隔线，搜索时同分收藏优先；`favorites =` 写入 Steam 云存档 `DivaStageSwap.dat`（与舞台映射同一文件，本地 `settings.ini` 同步一份；旧云存档没有收藏时自动补写一次） |
+| 云存档文件名修正 | 完成，待实机 | 游戏的 Steam Auto-Cloud 只同步存档目录下的 `*.dat`（以 `remotecache.vdf` 核实：游戏的 4 个 `<hash>.dat` 与 `DivaExtraModuleSets.dat` 在列，`DivaStageSwap.ini` 与游戏自己的 `.ldat` 都不在）。此前的 `DivaStageSwap.ini` 实际从未云同步。现改为 `DivaStageSwap.dat`（内容仍是文本格式）；启动时若只有旧 `.ini`，按“映射取旧文件、缺少的收藏取本地 settings.ini”写成 `.dat`，旧文件改名 `DivaStageSwap.ini.migrated`；若 `.dat` 已存在（如从云端下载），以 `.dat` 为准，旧文件只改名不合并 |
+| 二期 M3 逐个映射 | 完成，待实机 | 底栏第三段“逐个映射”（多舞台曲才出现），`pv.<id>.stage.<源> = 目标\|none`，优先于整首 / 主舞台设置；整首“恢复原舞台”会一并清除 |
+| 二期 M3 播中热切 | 完成，待实机 | 进入 PV 时额外预加载前 `hot_switch_pool`（默认 4）个收藏舞台；PV 中 F7 打开精简切换窗口，`Ctrl+F7` / `Ctrl+Shift+F7` 轮切；游戏线程内按 `change_field` 同序调用 `get_stage_info`→`set_stage`→`check`→`set_stage_display`；只能切到已预加载舞台（state 6 不能中途加载新舞台） |
+| 二期 M4 舞台缩略图 | **实机可用（已产出 513+ 张 WebP）** | 预置包 `thumbnails/` + 摄影棚批量渲染 `thumbnail_cache/`（固定正面全景镜头 + 隐藏全部角色与道具 + 480×270 WebP 直编 + 过滤空壳舞台 + `Auth3d::Light::ctrl` 越界防护）；已移除带角色的游玩自动补抓，选项页仅留摄影棚单开关 |
+| 方案 H 伸缩双栏面板 + 4K 缩放 | **已完成部署，待实机手感微调** | 左栏固定映射表（单曲竖排大对比 / 多曲逐条 `原 → 现` 箭头行）+ 右栏 2/3 列 WebP 画廊与 `★ 收藏` 墙；自动基准缩放（`Display.y / 1080`）+ `ui_scale` 滑条 |
+| 二期 M5 站位偏移 | **未开始** | 用户要求暂不做 |
 
 ## 3. 下一步（按优先级）
 
@@ -36,8 +46,8 @@
    - 面板位置可能挡住游戏的确认窗口：窗口宽 42%，靠右。
    - 选曲标记的位置：右上角，可能和原生 UI 重叠，可用 `show_badge` 关闭。
    - 字号：默认 19。
-5. 预览方案 2：舞台缩略图批量渲染（离线或游戏内截帧），缓存到 Mod 目录，`StageCatalog` 增加缩略图路径。
-6. Phase 3：播中热切。
+5. **光照/泛光解耦补漏（独立小修复）**：用户反馈 *Luka Luka ★ Night Fever*（`pv_213`）换舞台后过亮/泛光异常。待实机排查 `DSC_FT_BLOOM` / `DSC_FT_STAGE_LIGHT` / `glow` 残留与 2D AET 泛光层，补齐 `lighting=target` 下的后处理复位与拦截。
+6. **二期功能规划**：详见 [PHASE2_PROPOSAL.md](PHASE2_PROPOSAL.md)（M1 舞台命名与搜索重构、M2 舞台收藏、M3 舞台逐个切换/播中热切、M4 舞台缩略图生成与缓存、M5 演出站位偏移与角色位移控制）。
 
 ## 4. 代码结构
 
@@ -54,7 +64,9 @@
 | `src/panel.*` | 面板 UI（`Panel` 类）：页签、当前歌曲、预览、检索、列表、底栏、已设置页、选项页、选曲标记、旁观模式自动弹出 |
 | `src/host.*` | ImGui 宿主（从 DEMS 移植）：WndProc 接管、IME、输入隔离、HDR / Luma 色彩输出；新增旁观模式的消息路由 |
 | `src/ui_theme.*`、`ui_color_*`、`search_ui_style.h`、`i18n.*`、`utf8_util.h` | 与 DEMS / DIGS 共用的主题、色彩、多语言（`i18n.cpp` 去掉了 HUD 标签函数；language 键允许有空格） |
-| `src/preview.cpp` | 离线 WARP 预览程序 `StageSwapPreview.exe` |
+| `src/thumbnail_image.*` | 纯 CPU：缩略图裁切区域、后缓冲像素转 RGBA8（SDR / HDR10 PQ / scRGB）、盒式缩放、文件名校验（有单元测试） |
+| `src/stage_thumbnail.*` | 缩略图：扫描预置包与本地缓存、WIC 解码 / 编码后台线程、纹理 LRU、后缓冲采集（CopyResource→staging，非阻塞 Map） |
+| `src/preview.cpp` | 离线 WARP 预览程序 `StageSwapPreview.exe`（二期新增 `--aliases`、`--favorites`、`--per-source <源舞台>`、`--hot <原曲舞台,预加载…>`） |
 | `locales/*.toml` | 玩家可见文本（zh-CN / en / ja），由 `tools/i18n_gen.cpp` 生成头文件 |
 | `tests/` | `stage_policy_tests`、`catalog_tests`、`dll_check`（5 个导出）、`hook_site_check`（只读映射游戏本体核对字节与调用关系，并演练 Detours） |
 | `third_party/vendor/` | detours、imgui 1.88、toml++、`mml-bridge/`（`MmlCpkBridge.dll` + `DivaTextureDecoder.dll`，接口版本 82380）、`licenses/` |
@@ -118,3 +130,25 @@
 - 旁观模式的键盘透传依赖游戏从窗口消息或 `GetInputState` 取输入。如果游戏另有输入通道，可能出现面板和游戏同时响应。
 - 面板宽 42%、靠右，可能挡住游戏确认窗口的右侧。
 - 部署目录里的两个桥接 DLL 与 DIGS、DEMS 的同名 DLL 是同一份，接口版本 82380，按完整路径加载。
+
+## 10. 二期实现要点（2026-12-07 晚）
+
+- **热切的硬约束**：`TaskStage` 处于 state 6 时收到新的 `load_stage_indices` 会卸载全部舞台，因此播中不能加载新舞台。热切池只能在进入 PV 的 `task_stage_set_stage_indices` 时并入（`RemapRequest::extraPreload`，总数受 37 槽限制）。提案里的“未预加载时异步加载后切入”和 LRU 均不可行，面板对此有说明。
+- **热切执行**：`RequestHotSwitch` 只排队；`TickRuntime`（帧回调）在 SEH 保护下执行。调用顺序与 `change_field 0x247DEB..` 一致：`get_stage_info(pv_game, out, stage) 0x246400` → `task_stage_info::set_stage 0x5C0740` → `check 0x5C0720` → `set_stage_display 0x5C0770(info, field+0x15C)`；无舞台时 `task_stage_current_set_stage_display(false) 0x5C09D0`。随后按 `PlanHotSwitch` 重算各 field 的替换标记，让场景 Auth3D 屏蔽与目标常驻 Auth3D 显隐跟着切换。函数字节与调用关系已加入 `HookSiteCheck`；任一不符只停用热切，不影响播前替换。
+- **缩略图采集门控**：游戏类型 `*(int32*)(base+0xDAE930)`（3 = PV 鉴赏）、`pv_game+0x2DBEA` 暂停、`+0x2D3B0` 标题图状态（3 = 结束）、当前场舞台 Auth3D 就绪且显示 ≥4 秒、不是 `STGAETBACK`、本面板关闭。截图里仍会有角色和部分歌词（隐藏角色的入口未逆向），裁切只取画面中上部。
+- **摄影棚定格方式（2026-12-07 修订）**：第一版用 Detours 在 `pv_data::ctrl 0x24EB50` 入口叠 Hook，叠在 `XSongPack.dll`（同样用 Detours，在 PreInit 挂了 `0x24EB50` / `restart 0x24E270`）前面，进入 X 曲包歌曲（实测 PV805）加载阶段瞬间闪退，与是否开摄影棚无关。现改为：
+  - 启动时**不挂** `0x24EB50`，只核对 `pv_game::ctrl` 里的 3 个 `call 0x24EB50`（`0x242055 / 0x2428BB / 0x2623FA`），并在游戏 ±2GB 内分配手写机器码定格桩（`src/freeze_stub.h`）。
+  - 摄影棚真正开始定格时才把这 3 处 E8 位移改指定格桩，`ResetStudio`（退出 / 切换 PV）时改回；平时游戏代码零改动。
+  - 定格桩不定格时 `jmp 0x24EB50`（经其他 Mod 的 E9 照常进入它们的 Hook，栈与参数寄存器不变）；定格时 `rcx==pv_game+0xC8` 直接返回 `[rcx+0x2BF40]`。
+  - HookSiteCheck 演练：先用 Detours 模拟其他 Mod 挂 `0x24EB50`，再在工作线程里经定格桩实际调用（3 秒超时判死循环），验证透传 / 定格 / 调用点改写与恢复。
+  - 仍未实机验证；先用非 X 曲包的普通歌测试。
+- **摄影棚批量渲染**（`thumbnail_studio = true`，每批 `thumbnail_studio_batch`，默认 8）：进入任意 PV、首场开始且标题图结束约 3 秒后开始，一次跑完全部缺图舞台：
+  1. 定格：Hook `pv_data::ctrl 0x24EB50`，定格期间直接返回 `pv_data+0x2BF40`（与原生暂停门 `0x24EBEC..0x24EC01` 相同，但不弹菜单）；按原生暂停的做法暂停两路音乐流（`0x455540` 取流 → `0x2C9960` 是否播放 → `0x455230` 暂停）。
+  2. 当前场按“已替换”处理，隐藏原曲绑定旧舞台的场景 / 灯光 Auth3D。
+  3. 每批：先销毁上一批携带的 Auth3D 句柄，再经跳板直接调用原 `task_stage_set_stage_indices` 提交本批。TaskStage 已加载时收到新列表，会原生地卸载全部舞台再按新列表加载（ReDIVA `TaskStage_CtrlInner`）。轮询 `TaskStage+0x68 == 6` 且 `+0xF98` 待加载列表为空即加载完成，再创建本批携带的常驻 Auth3D。
+  4. 逐个显示：在 TaskStage 37 个槽（`+0x70`，步长 `0x68`，槽 `+0` 舞台下标、`+4` load_counter）里找到舞台，构造 `task_stage_info`，依次调用 `check` → `set_stage` → `set_stage_display(true)`；稳定 1.5 秒后由 `mod.cpp` 截图，单张 10 秒、单批 120 秒超时跳过。
+  5. 跑完后保持定格（`pv_game+0x2DB28` 的已加载舞台信息已过期，继续播放没有意义），从暂停菜单退出 PV。PV 里按 F7 的窗口提供“停止批量渲染”。
+  - 日志：“摄影棚批量渲染开始 … 共 N 批”、每 10 批一行、逐张“已生成舞台缩略图”、最后“摄影棚批量渲染完成：成功 … 用时 …”。
+  - 截图里仍有角色（隐藏角色的入口未逆向）；镜头停在开始那一刻，选一首开场镜头能看清舞台的歌效果最好。
+- **摄影棚未实机验证的风险**：PC 版 TaskStage 在 state 6 收到新列表时是否与 ReDIVA 一样“先全部卸载再加载”（ctrl 本体在加壳区，只核对了加载完成判断与 state 6 写入）；定格后角色 / 镜头是否继续运动；连续上百批重载的显存回收。
+- **未实机验证的风险**：热切后光照是否随 `set_stage` 正确切换（ReDIVA 的 `stage_set` 在舞台变化时会套用 light_param）；热切与 DSC 切场同帧时的先后；HDR10 / scRGB 下缩略图颜色；预加载 4 个额外舞台的加载时间与显存。

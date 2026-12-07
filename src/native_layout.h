@@ -24,8 +24,67 @@ constexpr uintptr_t kTaskStageSetStageIndices=0x5C0C90;
 constexpr uintptr_t kTaskStageSetStageIndicesLoaderReturn=0x25ED90;
 // [ReDIVA] void task_stage_close()；由 pv_game::unload（0x240F41）调用，用于对称清理目标舞台 Auth3D。
 constexpr uintptr_t kTaskStageClose=0x5C09B0;
+// ---- 播中热切（二期 M3，2026-12-07 静态核对 change_field 0x247DEB..0x247E28 的同款调用序列） ----
+// [ReDIVA] void task_stage_info::set_stage(const task_stage_info*)：40 53 48 83 EC 20 48 8B D9 E8，内部取 TaskStage 后 jmp 0x5BFFE0。
+//          ReDIVA stage_set：切到不同舞台时套用该舞台默认光照（light_param set_stage）与反射/折射参数。
+constexpr uintptr_t kTaskStageInfoSetStage=0x5C0740;
+// [ReDIVA] bool task_stage_info::check(const task_stage_info*)：48 83 EC 28 8B 09 E8。
+constexpr uintptr_t kTaskStageInfoCheck=0x5C0720;
+// [ReDIVA] void task_stage_info::set_stage_display(const task_stage_info*, bool)：40 53 48 83 EC 20 8B 09 0F B6 DA E8；
+//          change_field 传 field+0x15C（stage_flag）。
+constexpr uintptr_t kTaskStageInfoSetStageDisplay=0x5C0770;
+// [ReDIVA] void task_stage_current_set_stage_display(bool)：jmp 跳转桩（E9），change_field 在 check 失败时以 false 调用。
+constexpr uintptr_t kTaskStageCurrentSetStageDisplay=0x5C09D0;
+// [自拟] 游戏类型 int32（getter 0x27DD90: lea rax,[rip+0xB30B99]; ret）。DivaPVSeek 实机核对：PV 鉴赏 = 3。
+constexpr uintptr_t kGameType=0xDAE930;
+constexpr int32_t kGameTypePvWatch=3;
+// ---- 摄影棚批量渲染（二期 M4，2026-12-07 静态核对） ----
+// [ReDIVA] TaskStage* 取实例（TLS 初始化守卫后 lea rax,[rip+…] = 0xCC6D260）。
+constexpr uintptr_t kTaskStageGet=0x5BFD60;
+// [ReDIVA] int64 pv_game_pv_data::ctrl(pv_data*, float delta, int64 curr_time, bool)：40 53 55 41 54 41 57 48 81 EC 98 00 00 00。
+//          原生暂停门在 0x24EBEC..0x24EC01：pv_data+0x2BF78 的 pv_game 若 +0x2DBEA 非 0，直接返回 pv_data+0x2BF40（PV 时间不推进）。
+constexpr uintptr_t kPvDataCtrl=0x24EB50;
+constexpr uintptr_t kPvDataPauseGateReturn=0x24EC01; // 48 8B 83 40 BF 02 00（mov rax,[rbx+0x2BF40]）
+// pv_game::ctrl 等处调用 pv_data::ctrl 的 E8 调用点（摄影棚运行期间临时改指定格桩）。
+inline constexpr uintptr_t kPvDataCtrlCallSites[]={0x242055,0x2428BB,0x2623FA};
+// [自拟] 原生暂停时的音乐暂停（pv_game::ctrl 0x242530..0x24254F 的循环）：
+//        stream=get(i)（i=0/1，0x455540）；若 is_playing(stream)（0x2C9960）则 set_pause(stream, true)（0x455230：写 +0xD0 后 jmp 0x4551B0）。
+constexpr uintptr_t kSoundStreamGet=0x455540;
+constexpr uintptr_t kSoundStreamIsPlaying=0x2C9960;
+constexpr uintptr_t kSoundStreamSetPause=0x455230;
+// [ReDIVA / MMFreeCamera] 相机同步与矩阵计算（摄影棚固定正面全景镜头，2026-12-07 静态核对）：
+// - kUpdateCamera (0x2FA9F0)：将全局 CameraData (0xCC2B590) 同步到渲染相机 cam_data (0x1575300) 并算矩阵。
+// - kCalcCameraMatrix (0x2FC3A0)：根据 CameraData 的 pos/intr/rot_z/pers/use_up/up 重算 cmat/imat/vpmat。
+// - kRobCharaSetDispFlag (0x4E3890)：void(rob_chara*, bool)，对应 DSC MIKU_DISP 与 pv_data::reset (0x15035D497)。
+constexpr uintptr_t kUpdateCamera=0x2FA9F0;
+constexpr uintptr_t kCalcCameraMatrix=0x2FC3A0;
+constexpr uintptr_t kCameraData=0xCC2B590;
+constexpr uintptr_t kRobCharaSetDispFlag=0x4E3890;
+// [ReDIVA] auth_3d::Light::ctrl(Light* this)：+0x08 为 int32 light_id（合法 0..7）；
+// 游戏原生未做越界检查，遇 id<0 或 >=8 直接调 light_data::get_ambient (0x432AE0) 触发 0xC0000005。
+constexpr uintptr_t kAuth3dLightCtrl=0x2D2B10;
+
 // [ReDIVA] void light_param_data_storage_data_set_pv_cut(int32_t cut_id)；唯一调用点 0x247E2F（change_field）。
 constexpr uintptr_t kLightParamSetPvCut=0x43B360;
+// [ReDIVA] void light_param_data::set_glow(const light_param_glow*)
+constexpr uintptr_t kLightParamSetGlow=0x435BC0;
+
+// ---- 后处理 / 渲染默认复位与 DSC 灯光拦截 ----
+constexpr uintptr_t kGetRender=0x49F8E0;                 // [ReDIVA] rndr::Render* ()
+constexpr uintptr_t kRenderSetExposure=0x4A0490;         // [ReDIVA] void(Render*, float)
+constexpr uintptr_t kRenderSetGamma=0x4A04D0;            // [ReDIVA] void(Render*, float)
+constexpr uintptr_t kRenderSetSaturatePower=0x4A04F0;    // [ReDIVA] void(Render*, int32_t)
+constexpr uintptr_t kRenderSetFlareCoef=0x4A0900;        // [ReDIVA] void(Render*, const float* vec3)
+constexpr uintptr_t kRenderSetSigma=0x4A0930;            // [ReDIVA] void(Render*, const float* vec3)
+constexpr uintptr_t kRenderSetIntensity=0x4A0960;        // [ReDIVA] void(Render*, const float* vec3)
+constexpr uintptr_t kRenderSetToneTrans=0x4A06E0;        // [ReDIVA] void(Render*, const float* start, const float* end, int32_t)
+constexpr uintptr_t kRenderSetToneTransDscReturn=0x252518; // dsc_ctrl TONE_TRANS 调用点返回地址
+constexpr uintptr_t kPvGameSetBloom=0x24B770;            // [ReDIVA] bool pv_game::set_pv_param_post_process_bloom_data(bool, int32_t, float)
+constexpr uintptr_t kPvGameSetColorCorrection=0x24B790;  // [ReDIVA] bool pv_game::set_pv_param_post_process_color_correction_data(bool, int32_t, float)
+constexpr uintptr_t kGetLightSet=0x4326E0;               // [ReDIVA] light_set* (int32_t index)
+constexpr uintptr_t kDscLightPosReturn=0x253C91;         // dsc_ctrl LIGHT_POS 调用点返回地址
+constexpr uintptr_t kDscCharaLightReturn=0x2541CF;       // dsc_ctrl CHARA_LIGHT 调用点返回地址
+constexpr uintptr_t kDscStageLightReturn=0x25438B;       // dsc_ctrl STAGE_LIGHT 调用点返回地址
 
 // ---- 舞台数据库 ----
 constexpr uintptr_t kStageDbGetName=0x5C0D00;   // [ReDIVA] const char*(int32_t stage_index)，越界返回空
@@ -116,14 +175,55 @@ constexpr int32_t kStateConfirmWindow=8;
 constexpr uintptr_t kPvId=0x262A4;
 }
 
+// TaskStage 实例内偏移（[ReDIVA] stage_detail::TaskStage；由 0x5C0020 / 0x5BFEF0 / 0x1A558760 反汇编核对）。
+// state==6 且 load_stage_indices 为空即加载完成（0x1A558760 即 task_stage_check_not_loaded 的取反判断）。
+// 已加载状态下再提交新的 load_stage_indices：原生 ctrl 先卸载全部舞台（7→8→9→0），再按新列表加载（3→4→5→6），
+// 加载完成时自动切到第一项。
+namespace task_stage {
+constexpr uintptr_t kState=0x68;          // int32
+constexpr uintptr_t kStages=0x70;         // stage[37]，步长 0x68
+constexpr uintptr_t kStageStride=0x68;
+constexpr size_t kStageCount=37;
+constexpr uintptr_t kStageIndex=0x00;     // int32：舞台数据库下标，-1 为空槽
+constexpr uintptr_t kStageCounter=0x04;   // uint16：task_stage_info 的 load_counter
+constexpr uintptr_t kLoadBegin=0xF98;     // std::vector<int32_t> load_stage_indices
+constexpr uintptr_t kLoadEnd=0xFA0;
+}
+
 // pv_game 实例内偏移（[自拟]，由 change_field / 加载 state 6 反汇编核对）。
 namespace pv_game {
 constexpr uintptr_t kPvEntry=0x2D2B8;          // pv_db_pv*，+0x00 为 int32 pv_id
+constexpr uintptr_t kPvData=0xC8;              // pv_game_pv_data（DivaPVSeek 核对）
 constexpr uintptr_t kStageIndices=0x2DB10;     // std::vector<int32_t> data.stage_indices
 constexpr uintptr_t kLoadedStageInfos=0x2DB28; // std::vector<task_stage_info>（4 字节/项）
 constexpr uintptr_t kCurrentField=0x2DC00;     // size_t data.current_field
+// 以下两项与 DivaPVSeek native_layout.h 共用（该项目已静态 + 实机核对）。
+constexpr uintptr_t kPaused=0x2DBEA;           // uint8：非 0 时 PV 暂停（pv_data::ctrl 不推进）
+constexpr uintptr_t kTitleImageState=0x2D3B0;  // int32：0 等待 / 1 等待到时 / 2 标题图显示中 / 3 已结束或无标题图
 constexpr uintptr_t kFieldDataBegin=0x2DC08;   // std::vector<pv_game_field>
 constexpr uintptr_t kFieldDataEnd=0x2DC10;
+}
+
+namespace pv_data {
+constexpr uintptr_t kCurrTime=0x2BF40;         // int64 curr_time（纳秒）；暂停门直接返回该值
+constexpr uintptr_t kPvGame=0x2BF78;           // pv_game*
+constexpr uintptr_t kPlayData=0x2BFD8;         // pv_play_data[6]，步长 0xA0（与 DivaPVSeek 及 pv_data::reset 核对）
+constexpr uintptr_t kPlayDataStride=0xA0;
+constexpr size_t kPlayDataCount=6;
+constexpr uintptr_t kPlayDataRobChara=0x18;    // rob_chara*
+constexpr uintptr_t kPlayDataDisp=0x30;        // uint8：角色是否显示
+}
+
+// 全局 CameraData (base + 0xCC2B590) 偏移（由 0x2FC3A0 / 0x2FB960..0x2FB9F0 / 0x2FC890 反汇编核对）。
+namespace camera_data {
+constexpr uintptr_t kPos=0x00;                 // float[3]
+constexpr uintptr_t kIntr=0x0C;                // float[3]
+constexpr uintptr_t kRotZ=0x18;                // float
+constexpr uintptr_t kPers=0x1C;                // float（垂直 FOV，度数）
+constexpr uintptr_t kClipNear=0x30;            // float
+constexpr uintptr_t kUseUp=0x48;               // uint8
+constexpr uintptr_t kUp=0x4C;                  // float[3]
+constexpr uintptr_t kDiscontinuity2=0x22A;     // uint8
 }
 
 // pv_game_field（每项 0x1B8 字节）。
@@ -133,11 +233,15 @@ constexpr uintptr_t kStageIndex=0x000;    // int32_t
 constexpr uintptr_t kAuth3dIdsBegin=0x020; // std::vector<auth_3d_detail::Handle>（int32_t/项）
 constexpr uintptr_t kAuth3dIdsEnd=0x028;
 constexpr uintptr_t kLightAuth3d=0x04C;   // auth_3d_detail::Handle
+constexpr uintptr_t kAetNamesBegin=0x058; // std::vector<std::string>[4]，步长 0x18
+constexpr uintptr_t kAetIdsBegin=0x0B8;   // std::vector<std::string>[4]，步长 0x18
 constexpr uintptr_t kSprSetBackId=0x158;  // int32_t
 constexpr uintptr_t kStageFlag=0x15C;     // bool
 constexpr uintptr_t kNprType=0x160;       // int32_t
 constexpr uintptr_t kCamBlur=0x164;       // int32_t
 constexpr uintptr_t kShadowOff=0x168;     // bool
+constexpr uintptr_t kPlayEffListBegin=0x170; // std::vector<uint64_t>
+constexpr uintptr_t kStopEffListBegin=0x188; // std::vector<uint64_t>
 }
 
 }

@@ -93,6 +93,7 @@ std::map<int32_t,SongReference> LoadReference(const fs::path& gameRoot) {
 struct CatalogRuntime::Impl {
     uintptr_t base=0;
     fs::path gameRoot;
+    fs::path modHome;
     std::atomic<bool> wanted{false};
 
     mutable std::mutex publishMutex;
@@ -244,11 +245,15 @@ struct CatalogRuntime::Impl {
         lastStageCount=stageCount;
         entries.clear();
         auto ref=std::make_shared<std::future<std::map<int32_t,SongReference>>>(std::move(referenceFuture));
+        const fs::path aliasFile=modHome.empty()?fs::path{}:modHome/L"stage_aliases.toml";
         try {
-            finalizeFuture=std::async(std::launch::async,[raw,ref]() {
+            finalizeFuture=std::async(std::launch::async,[raw,ref,aliasFile]() {
                 std::map<int32_t,SongReference> reference;
                 try { if(ref->valid()) reference=ref->get(); } catch(...) {}
-                FinalizeCatalog(*raw,reference);
+                // 可选舞台别名表（玩家可编辑；缺失或读取失败时为空）。
+                std::map<std::string,std::string> aliases;
+                try { if(!aliasFile.empty()) aliases=ParseStageAliases(ReadTextFile(aliasFile)); } catch(...) {}
+                FinalizeCatalog(*raw,reference,aliases);
                 raw->ready=true;
                 return raw;
             });
@@ -287,10 +292,11 @@ CatalogRuntime::Impl& CatalogRuntime::I() const {
     return *impl_;
 }
 
-void CatalogRuntime::Initialize(uintptr_t base,const fs::path& gameRoot) {
+void CatalogRuntime::Initialize(uintptr_t base,const fs::path& gameRoot,const fs::path& modHome) {
     if(!impl_) impl_=std::make_shared<Impl>();
     impl_->base=base;
     impl_->gameRoot=gameRoot;
+    impl_->modHome=modHome;
     if(!base) {
         auto cat=std::make_shared<StageCatalog>();
         cat->reason="游戏构建未通过核对";

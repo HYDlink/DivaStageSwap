@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(DivaStageSwap VERSION 0.1.1 LANGUAGES CXX)
+project(DivaStageSwap VERSION 0.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -29,6 +29,21 @@ target_include_directories(detours PUBLIC ${DETOURS_DIR})
 set_property(TARGET detours PROPERTY CXX_STANDARD 14)
 target_compile_options(detours PRIVATE /permissive /W0)
 
+# libwebp 静态库（仅编核心编解码器 webp，用于舞台缩略图 WebP 编码与解码）。
+set(WEBP_BUILD_ANIM_UTILS OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_CWEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_DWEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_GIF2WEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_IMG2WEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_VWEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_WEBPINFO OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_LIBWEBPMUX OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_WEBPMUX OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_EXTRAS OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_WEBP_JS OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_FUZZTEST OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/vendor/libwebp EXCLUDE_FROM_ALL)
+
 add_executable(I18nGen tools/i18n_gen.cpp)
 target_include_directories(I18nGen PRIVATE third_party/vendor/toml)
 
@@ -43,7 +58,8 @@ add_custom_target(i18n_generated DEPENDS ${I18N_OUT}/i18n_keys.h ${I18N_OUT}/i18
 add_library(stage_swap_core STATIC
   src/stage_policy.cpp
   src/settings.cpp
-  src/stage_catalog.cpp)
+  src/stage_catalog.cpp
+  src/thumbnail_image.cpp)
 target_include_directories(stage_swap_core PUBLIC src)
 target_link_libraries(stage_swap_core PUBLIC normaliz)
 
@@ -56,6 +72,7 @@ add_library(stage_swap_ui STATIC
   src/host.cpp
   src/ui_theme.cpp
   src/stage_preview.cpp
+  src/stage_thumbnail.cpp
   src/ui_color_output.cpp
   src/ui_color_profile.cpp
   third_party/vendor/imgui/imgui.cpp
@@ -66,8 +83,8 @@ add_library(stage_swap_ui STATIC
   third_party/vendor/imgui/backends/imgui_impl_dx11.cpp)
 add_dependencies(stage_swap_ui i18n_generated)
 target_include_directories(stage_swap_ui PUBLIC src ${I18N_OUT} third_party/vendor/imgui third_party/vendor/imgui/backends
-  PRIVATE third_party/vendor/toml)
-target_link_libraries(stage_swap_ui PUBLIC stage_swap_core detours d3d11 dxgi d3dcompiler imm32 dwmapi)
+  PRIVATE third_party/vendor/toml third_party/vendor/libwebp/src)
+target_link_libraries(stage_swap_ui PUBLIC stage_swap_core detours webp d3d11 dxgi d3dcompiler imm32 dwmapi windowscodecs ole32 oleaut32)
 
 add_library(DivaStageSwap SHARED src/mod.cpp)
 target_link_libraries(DivaStageSwap PRIVATE stage_swap_ui)

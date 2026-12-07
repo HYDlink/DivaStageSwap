@@ -6,6 +6,7 @@
 #include <imgui_impl_dx11.h>
 #include <windowsx.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND,UINT,WPARAM,LPARAM);
@@ -161,6 +162,7 @@ bool Host::Attach(IDXGISwapChain* chain,ID3D11Device* newDevice,ID3D11DeviceCont
         if(device==newDevice && window==desc.OutputWindow) return true;
         ResetInputState("图形设备或窗口重绑");
         previewCache.ResetGpu();
+        thumbnails.ResetGpu();
         uiColorRenderer.Reset();
         lastUiColorDiagnostic.clear();
         ImGui_ImplDX11_Shutdown();
@@ -178,6 +180,7 @@ bool Host::Attach(IDXGISwapChain* chain,ID3D11Device* newDevice,ID3D11DeviceCont
     if(!ImGui_ImplWin32_Init(window)) return false;
     if(!ImGui_ImplDX11_Init(device,deviceContext)) { ImGui_ImplWin32_Shutdown(); return false; }
     previewCache.Initialize(view.home,view.game,[this](const std::string& msg){ if(diagnostic) diagnostic(msg); });
+    thumbnails.Initialize(view.home,[this](const std::string& msg){ if(diagnostic) diagnostic(msg); });
     initialized=true;
     return true;
 }
@@ -222,6 +225,16 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
     if(message==WM_RBUTTONDOWN) releasedMouse[1]=false;
     if(message==WM_MBUTTONDOWN) releasedMouse[2]=false;
 
+    // 播中热切轮切（PV 中有效，面板开关与否均可）。
+    if(key && down && !(l&(1LL<<30)) && (view.hotNext.valid || view.hotPrev.valid) && view.InPv()) {
+        const bool next=view.hotNext.valid && HotkeyMatches(view.hotNext,w);
+        const bool prev=!next && view.hotPrev.valid && HotkeyMatches(view.hotPrev,w);
+        if(next || prev) {
+            view.HotCycle(next?1:-1);
+            swallowed[w&255]=true;
+            return 0;
+        }
+    }
     if(key && down && !(l&(1LL<<30)) && HotkeyMatches(view.hotkey,w)) {
         if(view.open && view.passive) {
             // 自动弹出的旁观面板：热键转为完整接管（键盘进入面板），而不是关闭。
@@ -290,6 +303,11 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
             }
             if(ctrl && !alt && w=='P') {
                 view.RequestQuickRestore(false);
+                swallowed[w&255]=true;
+                return 0;
+            }
+            if(ctrl && !alt && w=='D') {
+                view.RequestToggleFavorite();
                 swallowed[w&255]=true;
                 return 0;
             }
@@ -402,6 +420,11 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
                 UpdateInputCapture(GetTickCount64());
                 return 0;
             }
+            if(ctrl && !alt && !shift && w=='D') {
+                view.RequestToggleFavorite();
+                swallowed[w&255]=true;
+                return 0;
+            }
             if(w==VK_ESCAPE) {
                 if(view.IsAutoOpened()) {
                     view.DemoteToPassive();
@@ -474,28 +497,43 @@ void Host::Frame(IDXGISwapChain* chain) {
     const bool drawHud=view.WantsFrame();
     if(!view.open && !drawHud && !preview) return;
 
-    if(view.fontDirty) {
-        ImGui_ImplDX11_InvalidateDeviceObjects();
-        ImGui::GetIO().Fonts->Clear();
-        SetupStyle(view.fontSize);
-        view.fontDirty=false;
-        view.styleDirty=false;
-    }
-    if(view.styleDirty) {
-        ApplyUiTheme(ImGui::GetStyle());
-        view.styleDirty=false;
-    }
-
     ID3D11Texture2D* buffer=nullptr;
     if(FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&buffer)))) return;
     D3D11_TEXTURE2D_DESC bufferDesc{};
     buffer->GetDesc(&bufferDesc);
     buffer->Release();
 
-    ImGui_ImplDX11_NewFrame();
+    // 参照 DivaPVSeek / DivaDSCTimeline：ui_scale > 0 时直接使用用户指定倍率（不强行叠加自动缩放）；
+    // ui_scale == 0（auto）时走温和非线性曲线（1080p=1.00，2K≈1.25，4K≈1.70）。
     ImGui_ImplWin32_NewFrame();
     auto& io=ImGui::GetIO();
     if(io.DisplaySize.x<=0 || io.DisplaySize.y<=0 || !bufferDesc.Width || !bufferDesc.Height) return;
+    float targetScale=1.0f;
+    if(std::isfinite(view.settings.uiScale) && view.settings.uiScale>0.0f) {
+        targetScale=std::clamp(view.settings.uiScale,0.75f,2.50f);
+    } else {
+        const float raw=std::min(io.DisplaySize.x/1920.0f,io.DisplaySize.y/1080.0f);
+        const float curved=raw>=1.0f?std::pow(raw,0.78f):std::max(0.85f,std::pow(raw,0.65f));
+        targetScale=std::clamp(std::round(curved*20.0f)/20.0f,0.85f,2.50f);
+    }
+    if(std::fabs(targetScale-view.builtScale)>0.02f) view.fontDirty=true;
+
+    if(view.fontDirty) {
+        ImGui_ImplDX11_InvalidateDeviceObjects();
+        ImGui::GetIO().Fonts->Clear();
+        view.uiScaleEffective=targetScale;
+        view.builtScale=targetScale;
+        SetupStyle(std::clamp(view.fontSize*targetScale,12.0f,72.0f),targetScale);
+        view.fontDirty=false;
+        view.styleDirty=false;
+    }
+    if(view.styleDirty) {
+        ApplyUiTheme(ImGui::GetStyle());
+        if(view.uiScaleEffective!=1.0f) ImGui::GetStyle().ScaleAllSizes(view.uiScaleEffective);
+        view.styleDirty=false;
+    }
+
+    ImGui_ImplDX11_NewFrame();
     io.DisplayFramebufferScale={bufferDesc.Width/io.DisplaySize.x,bufferDesc.Height/io.DisplaySize.y};
     if(view.open && view.passive && window && GetForegroundWindow()==window) {
         POINT pt{};
@@ -571,6 +609,7 @@ void Host::Shutdown() {
     if(!context) return;
     ResetInputState("宿主关闭");
     previewCache.Shutdown();
+    thumbnails.Shutdown();
     uiColorRenderer.Reset();
     lastUiColorDiagnostic.clear();
     if(uiColorProfilePending.valid()) uiColorProfilePending.wait();

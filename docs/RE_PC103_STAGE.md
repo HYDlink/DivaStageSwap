@@ -114,6 +114,13 @@
 
 - `TaskStage` 静态实例 `0xCC6D260`，`+0xF98` 为 `load_stage_indices`；加载期把候选舞台追加进 `data.stage_indices` 即可进入 37 槽预加载池。
 - 热切：对 `pv_game+0x2DB28` 中目标项调用 `task_stage_info::set_stage 0x5C0740` + `set_stage_display 0x5C0770`，须在游戏线程（建议挂在 `change_field` 或 pv_game ctrl 帧内）执行。
+- 2026-12-07 补充（二期实现采用）：
+  - `change_field` 舞台段（`0x247DEB..`）的完整顺序：`get_stage_info(rcx=pv_game, rdx=uint32_t* out, r8d=stage) 0x246400`（E9 桩）→ `task_stage_info::set_stage(const info*) 0x5C0740`（`40 53 48 83 EC 20 48 8B D9 E8`）→ `check(const info*) 0x5C0720`（`48 83 EC 28 8B 09 E8`）→ `set_stage_display(const info*, bool = field+0x15C) 0x5C0770`（`40 53 48 83 EC 20 8B 09 0F B6 DA E8`）；field 无舞台时 `task_stage_current_set_stage_display(false) 0x5C09D0`（E9 桩）。
+  - **state 6 收到新 `load_stage_indices` 会卸载全部舞台**：播中不能追加加载，热切池只能在加载期并入 `stage_indices`。
+  - **TaskStage 布局**（`0x5C0020` / `0x5BFEF0` / `0x1A558760` / `0x5C0296`）：实例取自 `0x5BFD60`（`0xCC6D260`）；`+0x68` state（加载完成写 6）；`+0x70` 起 37 个 stage 槽，步长 `0x68`，槽 `+0` 舞台下标（-1 空）、`+4` uint16 load_counter；`task_stage_info = load_index | load_counter<<16`；`+0xF98/+0xFA0` load_stage_indices。`0x1A558760` 即“未加载完”判断：待加载列表非空或 state≠6。
+  - `get_stage_info 0xFC760B0`：遍历 `pv_game+0x2DB28`，对每项 `check 0x5C0720` 后用 `0x5C08C0` 取舞台下标比较；找不到返回 `0x5C0710` 默认值。
+  - **原生暂停**：`pv_game::ctrl` 每帧把 `+0x2DBE9`（暂停请求）复制到 `+0x2DBEA`（`0x241F6A`）；`pv_data::ctrl 0x24EB50` 在 `0x24EBEC..0x24EC01` 检查 `pv_data+0x2BF78`（pv_game）的 `+0x2DBEA`，非 0 直接返回 `pv_data+0x2BF40`。暂停入口 `0x2424B3` 同时保存 / 设置全局帧速 `0x2B7370/0x2B7360`，并循环两路音乐流 `0x455540(i)` → `0x2C9960` → `0x455230(stream,true)`（写 `+0xD0` 后 `jmp 0x4551B0`）。
+  - 游戏类型 `*(int32*)(base+0xDAE930)`（读取函数 `0x27DD90`；3 = PV 鉴赏，PVSeek 已实机核对）；`pv_game+0x2DBEA` 暂停标志；`pv_game+0x2D3B0` 标题图状态（3 = 已结束）。
 
 ## 8. 面板用到的只读入口（2026-12-06）
 
@@ -139,3 +146,19 @@
 - `tools/re/pe_info.py`、`slice_image.py`、`dump_rva.py`：在 Windows 上只读读取游戏映像（节表、切片、按 RVA 取字节）。
 - `tools/re/offline_xref.py`：离线线性反汇编建立 call/rip 引用索引，按 RVA 反汇编（需 `capstone`）。
 - `build/release/HookSiteCheck.exe <DivaMegaMix.exe>`：核对构建、Hook 点字节、4 处调用关系并演练 Detours 挂接/卸载。
+
+## 10. 相机接管、角色显隐、Auth3D 越界防护与崩溃定位（2026-12-08 实机核对，跨项目可复用）
+
+| RVA / 偏移 | 语义 | 实机验证与复用要点 |
+| --- | --- | --- |
+| `0x2FA9F0` | `UpdateCamera(uintptr_t, float, float)` | 对应 MMFreeCamera `sigUpdateCamera`；把全局 `CameraData (0xCC2B590)` 同步到渲染相机 `cam_data (0x1575300)` 并算视图/投影矩阵。**复用要点**：无需 Hook 5 个 6 字节 setter（`0x4CCD10/20/30/50/70`），只需单挂 `0x2FA9F0`；在入口改写 `CameraData` 并调用 `0x2FC3A0` 后再调用原函数，即可让视锥裁剪与渲染矩阵两套相机 100% 同步，无边缘物件被错误剔除。 |
+| `0x2FC3A0` | `CameraData::calc_camera_matrix()` | 根据 `CameraData` 重算 `cmat/imat/vpmat/fv`。 |
+| `0xCC2B590` | 全局 `CameraData` 单例 | `+0x00 pos`、`+0x0C intr`、`+0x18 rot_z`、`+0x1C pers`（垂直 FOV 度数）、`+0x30 clip_near`、`+0x48 use_up`、`+0x4C up`、`+0x22A discontinuity2`。正对舞台全景推荐机位：`pos=(0, 2.3, 6.5)`、`intr=(0, 1.4, 0)`、`pers=40°`、`up=(0, 1, 0)`。 |
+| `0x4E3890` | `rob_chara::set_disp_flag(rob_chara*, bool)` | 对应 DSC `MIKU_DISP` 与 `pv_data::reset (0x15035D497)`；修改 `rob+0x440/+0x443` 并联动 AgeAgeAgain 部件。遍历 `pv_data+0x2BFD8`（6 项、步长 `0xA0`，`+0x18 rob_chara*`、`+0x30 disp`）置 0 并调用即可彻底隐藏角色及其阴影，无需把角色藏到地下。 |
+| `0x2D2B10` | `Auth3d::Light::ctrl(Light* this)` | `+0x08` 为 `int32 light_id`（合法 `0..7`）。**经典 MSVC LTCG 易失寄存器坑**：`0x2D2B14` 把 `this` 存入 `%r9` 后调用叶子函数 `get_light_set (0x4326E0)`，返回后直接读 `0x8(%r9)`！若直接用 C++ Detours 挂 `0x4326E0`，C++ 函数体会破坏 `%r9`，导致任何含 `light` 轨道的 `.a3da`（如 `STGPV239S01`、`STGPV638S01`）在 `0x432AE0` (`light_data::get_ambient`) 读垃圾偏移 `0x2B83307630` 必崩。**正解**：给 `0x4326E0` 套手写机器码包装桩保存/恢复 `rdx/r8/r9/r10/r11`，并在 `0x2D2B10` 入口加 `id` 越界双保险。 |
+
+### 跨项目可复用工程避坑铁律
+1. **废弃占位舞台不能盲目加载**：`stage_data.bin` 中存在无任何歌曲使用且缺少 `.farc` 资产的空壳条目（实测 `STGNS027`、`STGNS028` 缺失 `.farc`），`TaskStage` 强行加载会直接终止进程（不走 SEH）。批量渲染或候选过滤必须跳过 `usedBy.empty()`。
+2. **游戏内确定性崩溃抓栈**：游戏/运行库会覆盖 `SetUnhandledExceptionFilter`；须在 `Init` 注册最高优先级无锁 `AddVectoredExceptionHandler(1, ...)`，仅捕获致命硬件异常（`0xC0000005` 等），用 `CreateFileW/WriteFile` 直接同步落盘 `异常码 + 读写地址 + RtlCaptureStackBackTrace 8 层 模块+RVA`，避免在异常上下文里用 `std::mutex` 或 C++ 流死锁。
+3. **4K / 高分屏 ImGui 缩放**：游戏全屏 4K 时 `DisplaySize` 为 `3840x2160`（`FramebufferScale=1.0`），不能写死 1080p 字号；须按 `clamp(DisplaySize.y / 1080.0f, 0.75f, 3.0f) * ui_scale` 动态重建字体图集并在 `ApplyUiTheme` 后单次 `ScaleAllSizes(effectiveScale)`。
+4. **缩略图编码**：静态链接官方 `libwebp`（仅编核心 `webp` 目标，关闭 tools/mux/extras，DLL 仅增约 346 KB），直接从缩放后的 RGBA8 像素 `WebPEncodeRGBA` 编码 480×270 WebP（质量 85，单张 6–35 KB），比 JPEG 更小更清晰。

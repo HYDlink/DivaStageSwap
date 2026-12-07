@@ -1,8 +1,13 @@
 // 舞台目录、检索与设置写回的单元测试（自动回归，不代表实机通过）。
 #include "settings.h"
 #include "stage_catalog.h"
+#include "thumbnail_image.h"
+#include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <vector>
 
 using namespace diva::stageswap;
 
@@ -167,6 +172,128 @@ int main() {
         CHECK(hk.valid && hk.ctrl && hk.shift && !hk.alt && FormatHotkey(hk)=="Ctrl+Shift+F7");
         CHECK(!ParseHotkey("F13").valid);
         CHECK(ParseHotkey("k").valid && FormatHotkey(ParseHotkey("k"))=="K");
+    }
+
+    // ---- 二期 M1：标题曲目与舞台别名 ----
+    {
+        const auto* ns=cat.FindStage(3);
+        CHECK(ns && ns->titlePv==45);
+        const auto* own=cat.FindStage(4);
+        CHECK(own && own->titlePv==45);
+        const auto* orphan=cat.FindStage(6);
+        CHECK(orphan && orphan->titlePv==-1);
+        const auto aliases=ParseStageAliases("# 注释\nstgns001 = \"机场|空港\"\nSTGPV045S01=\"雪夜站台\" # 尾注\nbad line\n= \"x\"\n");
+        CHECK(aliases.size()==2);
+        CHECK(aliases.at("STGNS001")=="机场|空港");
+        CHECK(aliases.at("STGPV045S01")=="雪夜站台");
+        CHECK(PrimaryAlias("机场|空港")=="机场" && PrimaryAlias("单个")=="单个");
+        StageCatalog c2=cat;
+        FinalizeCatalog(c2,ref,aliases);
+        const auto* a=c2.FindStage(3);
+        CHECK(a && a->alias=="机场");
+        const auto byAlias=SearchStages(c2,"空港",StageFilter::All);
+        CHECK(!byAlias.empty() && byAlias[0].stage==3);
+        const auto byAlias2=SearchStages(c2,"雪夜",StageFilter::All);
+        CHECK(!byAlias2.empty() && byAlias2[0].stage==4);
+        CHECK(SearchStages(cat,"空港",StageFilter::All).empty());
+    }
+    // ---- 二期 M2：收藏 ----
+    {
+        const auto all=SearchStages(cat,"",StageFilter::All,{5,2});
+        CHECK(all.size()==7 && all[0].stage==5 && all[1].stage==2 && all[0].favorite && all[1].favorite && !all[2].favorite);
+        // 过滤后不在范围内的收藏不出现
+        const auto common=SearchStages(cat,"",StageFilter::Common,{2,5});
+        CHECK(!common.empty() && common[0].stage==5 && common[0].favorite);
+        for(const auto& h:common) CHECK(h.stage!=2);
+        // 有查询时同分收藏靠前
+        const auto koi=SearchStages(cat,"恋は",StageFilter::All,{1});
+        bool fav1=false;
+        for(const auto& h:koi) if(h.stage==1) fav1=h.favorite;
+        CHECK(fav1);
+    }
+    {
+        auto s=ParseSettings("favorites = stgns001, STGPV045S01 ,STGNS001\nhot_switch = false\nhot_switch_pool = 12\n"
+                             "thumbnail_capture = always\nthumbnail_studio = true\n"
+                             "pv.28.stage.STGPV028 = STGNS001\npv.28.stage.stgpv711s01 = none\npv.29.stage.X = \n");
+        CHECK((s.favorites==std::vector<std::string>{"STGNS001","STGPV045S01"}));
+        CHECK(!s.hotSwitch && s.hotSwitchPool==8 && s.thumbnailCapture=="always" && s.thumbnailStudio);
+        CHECK(s.perSource.size()==2);
+        CHECK(s.perSource.at(PvStageKey{28,"STGPV711S01"})=="none");
+        CHECK(HasSourceMappings(s,28) && !HasSourceMappings(s,29));
+        CHECK(SourceMappingsFor(s,28).size()==2);
+        CHECK(IsFavorite(s,"stgns001"));
+        CHECK(!ToggleFavorite(s,"STGNS001") && !IsFavorite(s,"STGNS001"));
+        CHECK(ToggleFavorite(s,"stgd2ns050") && s.favorites.back()=="STGD2NS050");
+        const auto text=UpdateSettingsText("enabled = true\n",s);
+        CHECK(text.find("favorites = STGPV045S01,STGD2NS050")!=std::string::npos);
+        CHECK(text.find("pv.28.stage.STGPV028 = STGNS001")!=std::string::npos);
+        const auto back=ParseSettings(text);
+        CHECK(back==s);
+        CHECK(UpdateSettingsText(text,back)==text);
+        // 云存档映射文本包含逐个映射
+        const auto cloud=ParseSettings(FormatMappingsText(s));
+        CHECK(cloud.perSource==s.perSource);
+        CHECK(cloud.favorites==s.favorites);   // 收藏随云存档
+        CHECK(SettingsTextHasKey(FormatMappingsText(s),"favorites"));
+        CHECK(!SettingsTextHasKey("; favorites = A\npv.1 = STGNS001\n","favorites"));
+        CHECK(HasAnyMappings(ParseSettings("favorites = STGNS001\n")));
+        CHECK(CountConfiguredOverrides(s)>=2);
+    }
+
+    // ---- 云存档：旧 DivaStageSwap.ini → DivaStageSwap.dat 迁移 ----
+    {
+        namespace fs=std::filesystem;
+        std::error_code ec;
+        const fs::path dir=fs::temp_directory_path(ec)/L"DivaStageSwapCloudTest";
+        fs::remove_all(dir,ec);
+        fs::create_directories(dir,ec);
+        const auto write=[](const fs::path& p,const char* text) { std::ofstream(p,std::ios::binary)<<text; };
+        const fs::path local=dir/L"settings.ini",legacy=dir/kLegacyCloudFileName,cloud=dir/kCloudFileName;
+        fs::path backup=legacy; backup+=L".migrated";
+        write(local,"enabled = true\nfavorites = STGNS001,STGNS002\npv.1 = STGNS009\n");
+        CHECK(MigrateLegacyCloudFile(local,legacy,cloud)==LegacyCloudMigration::None);
+        write(legacy,"pv.1 = STGPV045S01\npv.28.stage.STGPV028 = STGNS001\n"); // 旧云文件：无收藏
+        CHECK(MigrateLegacyCloudFile(local,legacy,cloud)==LegacyCloudMigration::Migrated);
+        CHECK(fs::exists(cloud) && !fs::exists(legacy) && fs::exists(backup));
+        const auto merged=LoadCombinedSettings(local,cloud);
+        CHECK(merged.perPv.at(1).stage=="STGPV045S01");           // 映射以旧云文件为准
+        CHECK(merged.perSource.size()==1);
+        CHECK((merged.favorites==std::vector<std::string>{"STGNS001","STGNS002"})); // 收藏取本地
+        // 新文件已存在（如从云端下载）：旧文件只改名，不覆盖新文件。
+        write(legacy,"pv.1 = STGNS003\n");
+        CHECK(MigrateLegacyCloudFile(local,legacy,cloud)==LegacyCloudMigration::Superseded);
+        CHECK(!fs::exists(legacy) && LoadCombinedSettings(local,cloud).perPv.at(1).stage=="STGPV045S01");
+        fs::remove_all(dir,ec);
+    }
+
+    // ---- 二期 M4：缩略图像素处理 ----
+    {
+        const auto r=ThumbnailCropRect(1920,1080);
+        CHECK(r.w>0 && r.h>0 && r.x>=0 && r.y>=0 && r.x+r.w<=1920 && r.y+r.h<=1080);
+        CHECK(std::abs(r.w*9-r.h*16)<=16);           // 16:9
+        CHECK(r.y+r.h<=static_cast<int>(1080*0.83f)+1); // 避开底部歌词
+        const auto w=ThumbnailCropRect(2560,1080);    // 超宽屏
+        CHECK(w.x+w.w<=2560 && w.y+w.h<=1080 && std::abs(w.w*9-w.h*16)<=16);
+        CHECK(ThumbnailCropRect(0,0).w==0);
+        // BGRA → RGBA
+        const uint8_t bgra[8]{10,20,30,0, 40,50,60,7};
+        const auto rgba=ConvertToRgba8(bgra,8,2,1,CapturePixelFormat::Bgra8);
+        CHECK(rgba.size()==8 && rgba[0]==30 && rgba[1]==20 && rgba[2]==10 && rgba[3]==255 && rgba[4]==60);
+        // R10G10B10A2：满白
+        const uint32_t white=0x3FFu|(0x3FFu<<10)|(0x3FFu<<20)|(3u<<30);
+        const auto w10=ConvertToRgba8(reinterpret_cast<const uint8_t*>(&white),4,1,1,CapturePixelFormat::Rgb10A2);
+        CHECK(w10.size()==4 && w10[0]==255 && w10[1]==255 && w10[2]==255);
+        // PQ 黑 → 黑
+        const uint32_t black=0;
+        const auto pq=ConvertToRgba8(reinterpret_cast<const uint8_t*>(&black),4,1,1,CapturePixelFormat::Rgb10A2Pq);
+        CHECK(pq.size()==4 && pq[0]==0 && pq[3]==255);
+        // 盒式缩放：4x2 → 2x1 平均
+        std::vector<uint8_t> src(4*2*4,0);
+        for(int i=0;i<8;++i) { src[i*4]=static_cast<uint8_t>(i<4&&i%4<2?200:0); src[i*4+3]=255; }
+        const auto out=ResizeBox(src,4,2,CaptureRect{0,0,4,2},2,1);
+        CHECK(out.size()==8 && out[0]==100 && out[4]==0);
+        CHECK(ThumbnailFileName("stgpv239s01")=="STGPV239S01.webp");
+        CHECK(ThumbnailFileName("../x").empty() && ThumbnailFileName("A\\B").empty() && ThumbnailFileName("").empty());
     }
 
     if(g_failed) { std::printf("目录与设置测试：%d 项失败\n",g_failed); return 1; }
