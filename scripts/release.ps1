@@ -1,10 +1,15 @@
-﻿# 打包 DivaStageSwap 本地 Release ZIP，默认输出到上级工作区的 releases/ 目录。
+# 打包 DivaStageSwap 本地 Release ZIP，默认输出到上级工作区的 releases/ 目录。
 param(
-  [string]$Version = '0.2.0',
+  [string]$Version = '',
   [string]$OutDir = ''
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
+if (-not $Version) {
+  $cfgText = [IO.File]::ReadAllText((Join-Path $projectRoot 'config/config.toml'))
+  $m = [regex]::Match($cfgText, '(?m)^\s*version\s*=\s*"([^"]+)"')
+  $Version = if ($m.Success) { $m.Groups[1].Value } else { '0.2.2' }
+}
 if (-not $OutDir) {
   $OutDir = Join-Path (Split-Path $projectRoot -Parent) 'releases'
 }
@@ -55,7 +60,11 @@ try {
   $zipPath = Join-Path $OutDir $zipName
   if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
   Compress-Archive -Path $modStage -DestinationPath $zipPath -CompressionLevel Optimal
+  $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
+  $utf8NoBom = [Text.UTF8Encoding]::new($false)
+  [IO.File]::WriteAllText(($zipPath + '.sha256'), "$hash  $zipName`n", $utf8NoBom)
   Write-Output "已生成 Release ZIP：$zipPath"
+  Write-Output "安装包 SHA-256：$hash"
 } finally {
   if (Test-Path -LiteralPath $stageRoot) { Remove-Item -LiteralPath $stageRoot -Recurse -Force }
 }

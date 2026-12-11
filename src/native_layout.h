@@ -115,7 +115,14 @@ constexpr uintptr_t kPvDb=0x1753780;            // [NC] 静态 pv_db 对象（+0
 constexpr uintptr_t kGetPvDb=0x4BBA20;          // [自拟] lea rax,[rip+x]; ret
 constexpr uintptr_t kGetPvDbLeaEnd=0x4BBA27;    // [自拟] 上面 lea 的结尾，用于解 RIP 相对地址
 constexpr uintptr_t kModeInfo=0xCC61078;        // [ReDIVA] ModeInfo 实例
-constexpr uintptr_t kPvSelectorSwitch=0xCC5EF18;// [QS] 指向 PVSelectorSwitch 的指针
+constexpr uintptr_t kPvSelectorSwitch=0xCC5EF18;// [QS] 指向 PVSelectorSwitch 的指针（FT UI 下 ps4.dll 会覆写为假缓冲区，严禁读取）
+// ---- PS4 Future Tone UI（ps4.dll / PVselPS4，详见 shared/docs/FT_UI_COMPATIBILITY_REFERENCE.md） ----
+constexpr uintptr_t kFutureToneMode=0x14AB9E3;  // [NC][ps4.dll] bool，ps4.dll 在 init() 置 1，须 PostInit/运行期动态读取
+constexpr uintptr_t kPvSelPs4Ctrl=0x2033C0;     // [NC][PE核对] bool __fastcall PVselPS4Ctrl(void* sel)
+constexpr uintptr_t kPvSelPs4Dest=0x204DA0;     // [NC][PE核对] bool __fastcall PVselPS4Dest(void* sel)
+constexpr uintptr_t kPvSelPs4IsPlaylist=0x22A7F0;// [NC][PE核对] bool __fastcall IsPlaylistMode()
+constexpr uintptr_t kPvSelPs4IsSurvival=0x23B6A0;// [NC][PE核对] bool __fastcall IsSurvivalMode()
+constexpr uintptr_t kCustomizeTask=0xCC6F100;   // [NC][自拟] 静态 customize_selector_switch 任务本体（MM/FT 共用）
 constexpr uintptr_t kGetInputState=0x2AC970;    // [NC] void*(int player)
 constexpr uintptr_t kGetLanguageDirectory=0x2C8D30;     // [自拟] const char*()
 constexpr uintptr_t kGetLanguageDirectoryCall=0x239835; // [自拟] call 0x2C8D30 校验指令（E8 F6 F4 08 00）
@@ -173,6 +180,31 @@ constexpr int32_t kStateIdle=6;
 constexpr int32_t kStateConfirmSetup=7;
 constexpr int32_t kStateConfirmWindow=8;
 constexpr uintptr_t kPvId=0x262A4;
+}
+
+// PS4 Future Tone UI 选曲任务 PVselPS4 实例内偏移（相对 PVselPS4* this）。
+// 来源：[NC] NewClassics pv_sel_ps4.cpp、[ps4.dll] 反汇编、[MMSP] Switch 同源对照。
+namespace pv_sel_ps4 {
+constexpr uintptr_t kConfirmState=0x68;     // [ps4.dll][实机已核对] int32_t，确认过程 6->7->8，== 8 时稳定显示确认后模式选择弹窗
+constexpr int32_t kConfirmSetup=7;
+constexpr int32_t kConfirmWindow=8;
+constexpr uintptr_t kState=0x6C;            // [NC] int32_t，== 6 为浏览选曲稳定态
+constexpr int32_t kStateIdle=6;
+constexpr uintptr_t kConfirmOption=0x78;    // [ps4.dll] int32_t，模式弹窗选项 0/1/2
+constexpr uintptr_t kAltPvId=0x36A30;       // [ps4.dll] int32_t，辅助可见 PV ID
+constexpr uintptr_t kRandomPv=0x37328;      // [NC] PvDataPS4 (0x50)，pv_id == -2 时可经 data2->pv_db_entry 解出 PV ID
+constexpr uintptr_t kAllSortIndex=0x373CC;  // [NC] int32_t
+constexpr uintptr_t kCurSortIndex=0x373D0;  // [NC] int32_t*
+constexpr uintptr_t kPvId=0x373DC;          // [NC] int32_t，-2 表示随机曲
+constexpr uintptr_t kSortMode=0x373E0;      // [NC] int32_t，排序模式 0..3
+constexpr uintptr_t kSortIndices=0x373E4;   // [MMSP][待实机验证] int32_t[4]
+constexpr uintptr_t kSortChangeDir=0x373F4; // [MMSP][待实机验证] int32_t
+constexpr uintptr_t kDifficulty=0x373F8;    // [NC] int32_t
+constexpr uintptr_t kEdition=0x373FC;       // [NC] int32_t
+}
+
+namespace customize_task {
+constexpr uintptr_t kController=0x78;       // [自拟] 当前自定义控制器指针，非 0 表示正处于自定义界面
 }
 
 // TaskStage 实例内偏移（[ReDIVA] stage_detail::TaskStage；由 0x5C0020 / 0x5BFEF0 / 0x1A558760 反汇编核对）。

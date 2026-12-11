@@ -18,7 +18,7 @@ namespace fs=std::filesystem;
 // 参数 size 为实际像素字号，uiScale 为样式缩放倍率（按分辨率自动缩放 × 用户自定义缩放）。
 void SetupStyle(float size,float uiScale=1.0f);
 
-// 独立面板：选曲界面右侧，按当前歌曲选择目标舞台（整首换 / 只换主舞台），写回 settings.ini。
+// 独立面板：选曲界面右侧，按当前歌曲管理独立舞台槽位与逐条映射，写回云存档 / settings.ini。
 class Panel {
 public:
     fs::path home,game;
@@ -50,7 +50,6 @@ public:
     // 数据来源；离线预览程序注入假数据。
     std::function<std::shared_ptr<const StageCatalog>()> readCatalog;
     std::function<SongSelectState()> readSongSelect;
-    std::function<ActiveSlotInfo()> readActiveSlot;
     std::function<fs::path()> readCloudPath;
     std::function<PreviewImage(int32_t)> peekPreview;
     std::function<LastSwap()> readLastSwap;
@@ -66,6 +65,8 @@ public:
     std::function<HotSwitchState()> readHotSwitch;
     std::function<bool(int32_t)> requestHotSwitch;
     std::function<StudioState()> readStudio;
+    // 窗口是否处于前台激活态；未设置时默认 true（离线预览与单测）。
+    std::function<bool()> isWindowActive;
 
     void ReloadSettings();
     bool ShouldDrawBadge();
@@ -88,12 +89,15 @@ public:
     bool HotCycle(int delta);
     bool InPv() const;
     void OnUserClosed();
+    // 窗口失活/失焦时的安全收口：收起面板并清掉所有挂起与文本聚焦，但不置 autoDismissed_。
+    void OnWindowDeactivated();
     int32_t SourceSong() const { return sourcePv_; }
-    // 供离线预览：模拟选中某个舞台、输入检索词、切换页签。
+    // 供离线预览：模拟选中某个舞台、输入检索词、切换页签、切换专注刷图态。
     void PreviewSelect(int32_t stage) { selectedStage_=stage; }
     void PreviewSearch(const std::string& text);
     void PreviewTab(int tab) { tab_=tab; }
     void PreviewPerSource(int32_t sourceStage) { perSourceMode_=true; sourceStageSel_=sourceStage; }
+    void PreviewFocusGallery(bool focus) { galleryFocus_=focus; leftRatio_=focus?0.22f:0.40f; }
 
 private:
     void DrawBadge(const SongSelectState& sel,const StageCatalog* cat);
@@ -102,6 +106,8 @@ private:
     int32_t EffectiveTargetForSource(const StageCatalog* cat,int32_t sourceStage) const;
     void DrawDualPane(const StageCatalog* cat);
     void DrawMappingPane(const StageCatalog* cat,float width,bool narrow);
+    void DrawSlotBar(const StageCatalog* cat,float width,bool narrow);
+    void DrawSlotManagePopup(const StageCatalog* cat,StageSlotRef target);
     void DrawGalleryPane(const StageCatalog* cat,float width,bool focused);
     void RestoreSourceStage(const StageCatalog* cat,int32_t sourceStage);
     void DrawConfiguredTab(const StageCatalog* cat);
@@ -119,10 +125,23 @@ private:
     bool Save();
     void SetStatus(const char* text,bool error);
 
+    // 独立舞台槽位辅助
+    StageSlotRef CurrentSlot() const;
+    const StageSlotData* ReadSlotData(StageSlotRef ref) const;
+    StageSlotData* MutableSlotData(StageSlotRef ref);
+    std::string FormatSlotButtonLabel(StageSlotRef ref,bool compact) const;
+    void SwitchSlot(StageSlotRef ref);
+    void CreateSongSlot(bool copyCurrent);
+    void DeleteSongSlot(int index);
+    void ClearSlot(StageSlotRef ref);
+    void StepSlot(int delta);
+
     int32_t sourcePv_=-1;
     bool follow_=true;
-    ActiveSlotInfo activeSlot_{};
-    bool bindToSlot_=false;
+    bool openRenamePopup_=false;
+    StageSlotRef renameTarget_{};
+    StageSlotRef contextSlot_{};
+    char renameBuf_[64]{};
     int tab_=0;
     int32_t selectedStage_=-1;
     int32_t hoveredStage_=-1;
@@ -151,6 +170,8 @@ private:
     std::string loggedReason_;
     ImVec2 lastDisplay_{0,0};
     bool firstFrame_=true;
+    ImVec2 lastHotDisplay_{0,0};
+    bool firstHotFrame_=true;
     float measuredBelow_=0.0f;
     float measuredFooter_=0.0f;
     bool autoOpened_=false;     // 当前面板由确认窗口自动打开

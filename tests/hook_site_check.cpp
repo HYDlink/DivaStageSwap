@@ -19,6 +19,7 @@ static void __fastcall DummySetGlow(uintptr_t) {}
 static bool __fastcall DummyPostProcess(uintptr_t,bool,int32_t,float) { return true; }
 static void __fastcall DummySetToneTrans(uintptr_t,const float*,const float*,int32_t) {}
 static uintptr_t __fastcall DummyGetLightSet(int32_t) { return 0; }
+static bool __fastcall DummyPvSelPs4(uintptr_t) { return false; }
 static int g_otherCalls=0;
 static uintptr_t g_otherPv=0;
 static float g_otherDelta=0;
@@ -307,6 +308,34 @@ int wmain(int argc,wchar_t** argv) {
         if(DetourTransactionCommit() || std::memcmp(reinterpret_cast<void*>(fn),pvd,sizeof(pvd))!=0) return Fail("模拟其他 Mod 卸载失败");
         if(!passOk || !freezeOk || !patchOk) return Fail("定格桩行为不符");
         std::printf("摄影棚定格演练通过\n");
+    }
+    // PS4 Future Tone UI（PVselPS4）入口字节与 Detours 挂接/卸载离线演练
+    {
+        const unsigned char ps4Ctrl[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x10,0x48,0x89,0x70,0x18};
+        const unsigned char ps4Dest[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57};
+        const unsigned char ps4Pl[]={0x48,0x83,0x3D,0x88,0x5C,0x9E,0x0C,0x00,0x0F,0x95,0xC0,0xC3};
+        const unsigned char ps4Sv[]={0x0F,0xB6,0x05,0xD9,0xFC,0xB6,0x00,0xC3};
+        ok&=Match(base,nl::rva::kPvSelPs4Ctrl,ps4Ctrl,sizeof(ps4Ctrl),"PVselPS4Ctrl");
+        ok&=Match(base,nl::rva::kPvSelPs4Dest,ps4Dest,sizeof(ps4Dest),"PVselPS4Dest");
+        ok&=Match(base,nl::rva::kPvSelPs4IsPlaylist,ps4Pl,sizeof(ps4Pl),"PVselPS4 IsPlaylistMode");
+        ok&=Match(base,nl::rva::kPvSelPs4IsSurvival,ps4Sv,sizeof(ps4Sv),"PVselPS4 IsSurvivalMode");
+        if(!ok) return Fail("PVselPS4 入口字节不符");
+        void* ctrlPtr=reinterpret_cast<void*>(base+nl::rva::kPvSelPs4Ctrl);
+        void* destPtr=reinterpret_cast<void*>(base+nl::rva::kPvSelPs4Dest);
+        PVOID ctrlOrig=ctrlPtr,destOrig=destPtr;
+        DetourTransactionBegin();
+        DetourUpdateThread(GetCurrentThread());
+        if(DetourAttach(&ctrlOrig,reinterpret_cast<PVOID>(DummyPvSelPs4))
+           || DetourAttach(&destOrig,reinterpret_cast<PVOID>(DummyPvSelPs4))
+           || DetourTransactionCommit()) return Fail("PVselPS4 Detours 挂接失败");
+        DetourTransactionBegin();
+        DetourUpdateThread(GetCurrentThread());
+        DetourDetach(&ctrlOrig,reinterpret_cast<PVOID>(DummyPvSelPs4));
+        DetourDetach(&destOrig,reinterpret_cast<PVOID>(DummyPvSelPs4));
+        if(DetourTransactionCommit()
+           || std::memcmp(ctrlPtr,ps4Ctrl,sizeof(ps4Ctrl))!=0
+           || std::memcmp(destPtr,ps4Dest,sizeof(ps4Dest))!=0) return Fail("PVselPS4 Detours 卸载或字节恢复失败");
+        std::printf("PVselPS4 Detours 演练通过\n");
     }
     std::printf("演练通过\n");
     return ok?0:1;

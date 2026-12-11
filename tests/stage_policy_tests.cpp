@@ -151,38 +151,42 @@ int main() {
         s.enabled=false;
         CHECK(ResolveTargetStage(s,45).empty());
     }
-    // 槽位绑定优先级与云存档映射往返
+    // 独立舞台槽位（每曲 1..5 / [原] / 全局 G1..G5）与云存档往返
     {
         auto s=ParseSettings(
             "enabled = true\n"
             "target_stage = STGNS001\n"
-            "shared.D = STGPV239S01,main\n"
-            "pv.28 = STGPV624S01,all\n"
-            "pv.28.song.2 = STGD2PV037S01_SNOW,main\n"
-            "pv.28.shared.D = none\n");
-        CHECK(CountConfiguredOverrides(s)==4);
-        // 1. 单曲+当前槽位专属优先于单曲通用
-        auto r1=ResolveTarget(s,28,SlotRef{SlotKind::Song,1});
+            "global.slot.1.name = Night\n"
+            "global.slot.1.stage = STGPV239S01,main\n"
+            "pv.28.active = slot.2\n"
+            "pv.28.slot.1.stage = STGPV624S01,all\n"
+            "pv.28.slot.2.name = Snow\n"
+            "pv.28.slot.2.stage = STGD2PV037S01_SNOW,main\n"
+            "pv.28.slot.2.source.STGPV028 = STGNS002\n"
+            "pv.99.active = global.1\n"
+            "pv.100.active = orig\n");
+        CHECK(CountConfiguredOverrides(s)==2);
+        // 1. PV28 激活槽位 2（带自定义名 + 逐条映射）
+        auto r1=ResolveTarget(s,28);
         CHECK(r1.stage=="STGD2PV037S01_SNOW" && r1.scope==SwapScope::Main && r1.fromSong && r1.fromSlot);
-        // 2. 单曲+槽位设为 none 明确恢复原舞台
-        auto r2=ResolveTarget(s,28,SlotRef{SlotKind::Shared,3});
-        CHECK(r2.stage.empty() && r2.fromSong && r2.fromSlot);
-        // 3. 单曲其他槽位回落单曲通用
-        auto r3=ResolveTarget(s,28,SlotRef{SlotKind::Song,0});
-        CHECK(r3.stage=="STGPV624S01" && r3.fromSong && !r3.fromSlot);
-        // 4. 无单曲设置的歌曲命中全局全曲槽位 D
-        auto r4=ResolveTarget(s,99,SlotRef{SlotKind::Shared,3});
-        CHECK(r4.stage=="STGPV239S01" && r4.scope==SwapScope::Main && !r4.fromSong && r4.fromSlot);
-        // 5. 其他槽位回落全局目标
-        auto r5=ResolveTarget(s,99,SlotRef{SlotKind::Shared,0});
-        CHECK(r5.stage=="STGNS001" && !r5.fromSong && !r5.fromSlot);
-        // 6. 云存档映射文本往返无损
+        CHECK(r1.matchedSlot==(StageSlotRef{StageSlotKind::Song,1}) && r1.slotName=="Snow");
+        CHECK(SourceMappingsFor(s,28).size()==1 && SourceMappingsFor(s,28)[0].second=="STGNS002");
+        // 2. PV99 激活全局槽位 G1
+        auto r2=ResolveTarget(s,99);
+        CHECK(r2.stage=="STGPV239S01" && r2.scope==SwapScope::Main && !r2.fromSong && r2.fromSlot);
+        CHECK(r2.matchedSlot==(StageSlotRef{StageSlotKind::Global,0}) && r2.slotName=="Night");
+        // 3. PV100 显式停在 [原]：不替换，也不回落全局目标
+        auto r3=ResolveTarget(s,100);
+        CHECK(r3.stage.empty() && r3.fromSong && r3.matchedSlot.kind==StageSlotKind::Orig);
+        // 4. 无配置的歌曲回落兜底 target_stage
+        auto r4=ResolveTarget(s,101);
+        CHECK(r4.stage=="STGNS001" && !r4.fromSong && !r4.fromSlot);
+        // 5. 云存档映射文本往返无损
         const std::string cloudText=FormatMappingsText(s);
         const auto s2=ParseSettings(cloudText);
         CHECK(s2.targetStage==s.targetStage);
-        CHECK(s2.perPv==s.perPv);
-        CHECK(s2.perPvSlot==s.perPvSlot);
-        CHECK(s2.perSharedSlot==s.perSharedSlot);
+        CHECK(s2.globalSlots==s.globalSlots);
+        CHECK(s2.songSlots==s.songSlots);
     }
     // ---- 二期 M3：逐个映射 ----
     {
@@ -270,6 +274,68 @@ int main() {
     }
     CHECK((SelectHotPool({5,-1,5,7,9,11},3)==std::vector<int32_t>{5,7,9}));
     CHECK(SelectHotPool({5,7},0).empty());
+
+    // ---- < / > 槽位步进队列：原舞台 -> 本曲槽位 -> 全部全局槽位（首尾循环） ----
+    {
+        SwapSettings empty;
+        const auto order=BuildSlotStepOrder(empty,415);
+        CHECK(order.size()==static_cast<size_t>(1+kMaxGlobalStageSlots));
+        CHECK((order.front()==StageSlotRef{StageSlotKind::Orig,0}));
+        CHECK((order[1]==StageSlotRef{StageSlotKind::Global,0}));
+        CHECK((order.back()==StageSlotRef{StageSlotKind::Global,kMaxGlobalStageSlots-1}));
+        CHECK((StepStageSlot(empty,415,{StageSlotKind::Orig,0},1)==StageSlotRef{StageSlotKind::Global,0}));
+        CHECK((StepStageSlot(empty,415,{StageSlotKind::Orig,0},-1)==StageSlotRef{StageSlotKind::Global,kMaxGlobalStageSlots-1}));
+        CHECK((StepStageSlot(empty,415,{StageSlotKind::Global,kMaxGlobalStageSlots-1},1)==StageSlotRef{StageSlotKind::Orig,0}));
+        CHECK((StepStageSlot(empty,415,{StageSlotKind::Global,2},0)==StageSlotRef{StageSlotKind::Global,2}));
+    }
+    {
+        SwapSettings s;
+        s.songSlots[415].slots.resize(2);
+        s.globalSlots.resize(1); // 即使仅配置/扩容了 1 个全局槽位，步进仍覆盖全部 G1..G5
+        s.globalSlots[0].stage="STGPV001";
+        const auto order=BuildSlotStepOrder(s,415);
+        CHECK(order.size()==static_cast<size_t>(1+2+kMaxGlobalStageSlots));
+        CHECK((order[0]==StageSlotRef{StageSlotKind::Orig,0}));
+        CHECK((order[1]==StageSlotRef{StageSlotKind::Song,0}));
+        CHECK((order[2]==StageSlotRef{StageSlotKind::Song,1}));
+        CHECK((order[3]==StageSlotRef{StageSlotKind::Global,0}));
+        CHECK((order[4]==StageSlotRef{StageSlotKind::Global,1}));
+        CHECK((order.back()==StageSlotRef{StageSlotKind::Global,kMaxGlobalStageSlots-1}));
+        // 从最后一个本曲槽位按 > 应直接进入全局 G1，再按 > 进入 G2
+        CHECK((StepStageSlot(s,415,{StageSlotKind::Song,1},1)==StageSlotRef{StageSlotKind::Global,0}));
+        CHECK((StepStageSlot(s,415,{StageSlotKind::Global,0},1)==StageSlotRef{StageSlotKind::Global,1}));
+        // 从全局 G1 按 < 应回到最后一个本曲槽位
+        CHECK((StepStageSlot(s,415,{StageSlotKind::Global,0},-1)==StageSlotRef{StageSlotKind::Song,1}));
+    }
+    // ---- 方案 B：全局槽位开启时强覆盖所有曲目，关闭后自动恢复各曲独立槽位 ----
+    {
+        SwapSettings s;
+        s.activeGlobalSlot=0;
+        s.globalSlots.resize(1);
+        s.globalSlots[0].stage="STGPV080";
+        s.songSlots[100].slots.resize(1);
+        s.songSlots[100].slots[0].stage="STGPV020";
+        s.songSlots[100].slots[0].perSource["STGPV100"]="STGPV030";
+        s.songSlots[100].active={StageSlotKind::Song,0};
+        // 未设单曲槽位的曲目（PV366）与已设单曲槽位的曲目（PV100）均走全局 G1，且不泄漏单曲逐舞台映射
+        CHECK((ActiveStageSlotFor(s,366)==StageSlotRef{StageSlotKind::Global,0}));
+        CHECK(ResolveTarget(s,366).stage=="STGPV080");
+        CHECK((ActiveStageSlotFor(s,100)==StageSlotRef{StageSlotKind::Global,0}));
+        CHECK(ResolveTarget(s,100).stage=="STGPV080");
+        CHECK(SourceMappingsFor(s,100).empty());
+        // 往返序列化后 global.active 保持不变
+        const SwapSettings parsed=ParseSettings(FormatMappingsText(s));
+        CHECK(parsed.activeGlobalSlot==0);
+        CHECK((ActiveStageSlotFor(parsed,366)==StageSlotRef{StageSlotKind::Global,0}));
+        CHECK(ResolveTarget(parsed,100).stage=="STGPV080");
+        // 关闭全局覆盖后：PV100 恢复自身槽位 1 与逐舞台映射，PV366 回到原舞台
+        s.activeGlobalSlot=-1;
+        CHECK((ActiveStageSlotFor(s,100)==StageSlotRef{StageSlotKind::Song,0}));
+        CHECK(ResolveTarget(s,100).stage=="STGPV020");
+        CHECK(SourceMappingsFor(s,100).size()==1);
+        CHECK((ActiveStageSlotFor(s,366)==StageSlotRef{StageSlotKind::Orig,0}));
+        CHECK(ResolveTarget(s,366).stage.empty());
+    }
 
     if(g_failed) { std::printf("共 %d 项失败\n",g_failed); return 1; }
     std::printf("全部通过\n");

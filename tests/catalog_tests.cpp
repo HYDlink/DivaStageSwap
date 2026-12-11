@@ -125,10 +125,10 @@ int main() {
     // ---- 设置：单曲范围与写回 ----
     {
         auto s=ParseSettings("enabled = true\nscope = all\npv.45 = stgns001,main\npv.1 = STGD2NS050\npv.2 = none\npv.3 = STGNS001|all\n");
-        CHECK(s.perPv.size()==4);
-        CHECK(s.perPv[45].stage=="STGNS001" && s.perPv[45].scope==SwapScope::Main);
-        CHECK(!s.perPv[1].scope.has_value());
-        CHECK(s.perPv[3].scope==SwapScope::All);
+        CHECK(s.songSlots.size()==4);
+        CHECK(s.songSlots[45].slots.size()==1 && s.songSlots[45].slots[0].stage=="STGNS001" && s.songSlots[45].slots[0].scope==SwapScope::Main);
+        CHECK(s.songSlots[1].slots.size()==1 && !s.songSlots[1].slots[0].scope.has_value());
+        CHECK(s.songSlots[3].slots.size()==1 && s.songSlots[3].slots[0].scope==SwapScope::All);
         auto t=ResolveTarget(s,45);
         CHECK(t.stage=="STGNS001" && t.scope==SwapScope::Main && t.fromSong);
         t=ResolveTarget(s,1);
@@ -145,9 +145,14 @@ int main() {
             "\xEF\xBB\xBF; 头部注释\r\nenabled = true\r\n\r\n; 全局\r\ntarget_stage =\r\n; pv.45 = STGPV238S01\r\npv.10 = STGNS001\r\n"
             "scope = all ; 行尾注释\r\nlighting = target\r\n";
         SwapSettings s=ParseSettings(original);
-        s.perPv.erase(10);
-        s.perPv[45]=PvOverride{"STGNS001",SwapScope::Main};
-        s.perPv[7]=PvOverride{"none",std::nullopt};
+        s.songSlots.erase(10);
+        {
+            SongSlotConfig c45; c45.active={StageSlotKind::Song,0};
+            c45.slots.push_back(StageSlotData{{},"STGNS001",SwapScope::Main,{}});
+            s.songSlots[45]=c45;
+            SongSlotConfig c7; c7.active={StageSlotKind::Orig,0};
+            s.songSlots[7]=c7;
+        }
         s.lighting=LightingMode::Original;
         s.hotkey="Ctrl+F7";
         const auto text=UpdateSettingsText(original,s);
@@ -156,10 +161,10 @@ int main() {
         CHECK(text.find("pv.10")==std::string::npos);
         CHECK(text.find("lighting = original")!=std::string::npos);
         CHECK(text.find("scope = all   ; 行尾注释")!=std::string::npos);
-        CHECK(text.find("pv.45 = STGNS001,main")!=std::string::npos);
-        CHECK(text.find("pv.7 = none")!=std::string::npos);
+        CHECK(text.find("pv.45.slot.1.stage = STGNS001,main")!=std::string::npos);
+        CHECK(text.find("pv.7.active = orig")!=std::string::npos);
         CHECK(text.find("hotkey = Ctrl+F7")!=std::string::npos);
-        CHECK(text.find("\npv.7 = none")<text.find("\npv.45 = STGNS001"));
+        CHECK(text.find("\npv.7.active = orig")<text.find("\npv.45.active = slot.1"));
         // 往返一致
         const auto back=ParseSettings(text);
         CHECK(back==s);
@@ -217,8 +222,8 @@ int main() {
                              "pv.28.stage.STGPV028 = STGNS001\npv.28.stage.stgpv711s01 = none\npv.29.stage.X = \n");
         CHECK((s.favorites==std::vector<std::string>{"STGNS001","STGPV045S01"}));
         CHECK(!s.hotSwitch && s.hotSwitchPool==8 && s.thumbnailCapture=="always" && s.thumbnailStudio);
-        CHECK(s.perSource.size()==2);
-        CHECK(s.perSource.at(PvStageKey{28,"STGPV711S01"})=="none");
+        CHECK(s.songSlots.at(28).slots.at(0).perSource.size()==2);
+        CHECK(s.songSlots.at(28).slots.at(0).perSource.at("STGPV711S01")=="none");
         CHECK(HasSourceMappings(s,28) && !HasSourceMappings(s,29));
         CHECK(SourceMappingsFor(s,28).size()==2);
         CHECK(IsFavorite(s,"stgns001"));
@@ -226,18 +231,18 @@ int main() {
         CHECK(ToggleFavorite(s,"stgd2ns050") && s.favorites.back()=="STGD2NS050");
         const auto text=UpdateSettingsText("enabled = true\n",s);
         CHECK(text.find("favorites = STGPV045S01,STGD2NS050")!=std::string::npos);
-        CHECK(text.find("pv.28.stage.STGPV028 = STGNS001")!=std::string::npos);
+        CHECK(text.find("pv.28.slot.1.source.STGPV028 = STGNS001")!=std::string::npos);
         const auto back=ParseSettings(text);
         CHECK(back==s);
         CHECK(UpdateSettingsText(text,back)==text);
         // 云存档映射文本包含逐个映射
         const auto cloud=ParseSettings(FormatMappingsText(s));
-        CHECK(cloud.perSource==s.perSource);
+        CHECK(cloud.songSlots==s.songSlots);
         CHECK(cloud.favorites==s.favorites);   // 收藏随云存档
         CHECK(SettingsTextHasKey(FormatMappingsText(s),"favorites"));
         CHECK(!SettingsTextHasKey("; favorites = A\npv.1 = STGNS001\n","favorites"));
         CHECK(HasAnyMappings(ParseSettings("favorites = STGNS001\n")));
-        CHECK(CountConfiguredOverrides(s)>=2);
+        CHECK(CountConfiguredOverrides(s)>=1);
     }
 
     // ---- 云存档：旧 DivaStageSwap.ini → DivaStageSwap.dat 迁移 ----
@@ -256,13 +261,13 @@ int main() {
         CHECK(MigrateLegacyCloudFile(local,legacy,cloud)==LegacyCloudMigration::Migrated);
         CHECK(fs::exists(cloud) && !fs::exists(legacy) && fs::exists(backup));
         const auto merged=LoadCombinedSettings(local,cloud);
-        CHECK(merged.perPv.at(1).stage=="STGPV045S01");           // 映射以旧云文件为准
-        CHECK(merged.perSource.size()==1);
+        CHECK(ResolveTargetStage(merged,1)=="STGPV045S01");        // 映射以旧云文件为准
+        CHECK(SourceMappingsFor(merged,28).size()==1);
         CHECK((merged.favorites==std::vector<std::string>{"STGNS001","STGNS002"})); // 收藏取本地
         // 新文件已存在（如从云端下载）：旧文件只改名，不覆盖新文件。
         write(legacy,"pv.1 = STGNS003\n");
         CHECK(MigrateLegacyCloudFile(local,legacy,cloud)==LegacyCloudMigration::Superseded);
-        CHECK(!fs::exists(legacy) && LoadCombinedSettings(local,cloud).perPv.at(1).stage=="STGPV045S01");
+        CHECK(!fs::exists(legacy) && ResolveTargetStage(LoadCombinedSettings(local,cloud),1)=="STGPV045S01");
         fs::remove_all(dir,ec);
     }
 

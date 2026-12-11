@@ -40,8 +40,11 @@ struct Host {
     std::atomic<bool> captures{false};
     bool initialized=false;
     bool composing=false;
+    bool imeGuard=false;
+    bool windowActive=true;
     bool preview=false;
     uint64_t releaseUntil=0;
+    uint64_t lastDeactivateTick=0;
 
     std::array<bool,256> swallowed{};
     std::array<bool,3> swallowedMouse{};
@@ -52,6 +55,7 @@ struct Host {
 
     std::string DescribeInputState() const;
     void ResetInputState(const char* reason);
+    void FinishComposition(HWND hwnd);
     void UpdateInputCapture(uint64_t now,bool (*keyDown)(int)=nullptr);
     UiWhiteDecision SyncUiWhite(bool knownLuma);
 

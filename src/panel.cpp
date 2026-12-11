@@ -113,8 +113,23 @@ float DrawTag(ImDrawList* dl,float right,float centerY,const char* text,ImU32 bg
 
 ImU32 U32(const ImVec4& v) { return ImGui::ColorConvertFloat4ToU32(v); }
 
-bool Segment(const char* label,bool selected,float width) {
-    return ThemedTabButton(label,selected,{std::max(width,ImGui::CalcTextSize(label,nullptr,true).x+28.0f),ImGui::GetFrameHeight()+6.0f});
+// 顶层斜切导航 Tab（对齐 DivaInGameSearch 黄金标准：高 36*S、水平留白 +28*S）
+bool TopTab(const char* label,bool selected,float minWidth,float S) {
+    const float h=36.0f*S;
+    const float w=std::max(minWidth,ImGui::CalcTextSize(label,nullptr,true).x+28.0f*S);
+    return ThemedTabButton(label,selected,{w,h});
+}
+
+// 次级斜切分类 Tab（同组互斥分类页签，沿用斜切风格并按行高适配）
+bool SubTab(const char* label,bool selected,float height,float S) {
+    const float w=ImGui::CalcTextSize(label,nullptr,true).x+20.0f*S;
+    return ThemedTabButton(label,selected,{w,height});
+}
+
+// 普通矩形按钮（工具栏/独立开关/槽位/视图切换，0 圆角 1px 描边，严禁复用斜切 Tab）
+bool RectBtn(const char* label,bool selected,float minWidth,float height,float S,const ImVec4* accentBg=nullptr) {
+    const float w=std::max(minWidth,ImGui::CalcTextSize(label,nullptr,true).x+20.0f*S);
+    return ThemedRectButton(label,selected,{w,height},accentBg);
 }
 
 // 逐个映射里的源舞台称呼：“主舞台 / 舞台 2 / 舞台 3 …”（按首次出现顺序）。
@@ -129,12 +144,20 @@ std::string SourceLabel(const CatalogSong* song,const std::vector<int32_t>& sour
     return Trf(Tx::source_stage_n,{{"n",std::to_string(n)}});
 }
 
-std::string SlotLabel(SlotRef slot) {
-    if(slot.kind==SlotKind::Song && slot.index>=0 && slot.index<10)
-        return Trf(Tx::slot_song,{{"index",std::to_string(slot.index+1)}});
-    if(slot.kind==SlotKind::Shared && slot.index>=0 && slot.index<26)
-        return Trf(Tx::slot_shared,{{"letter",std::string(1,static_cast<char>('A'+slot.index))}});
-    return Tr(Tx::slot_song_all);
+std::string StageSlotDisplayName(StageSlotRef ref,const std::string& customName) {
+    if(ref.kind==StageSlotKind::Orig) return Tr(Tx::slot_orig_full);
+    const std::string idx=std::to_string(ref.index+1);
+    if(ref.kind==StageSlotKind::Song) {
+        return customName.empty()
+            ? Trf(Tx::slot_song,{{"index",idx}})
+            : Trf(Tx::slot_song_named,{{"index",idx},{"name",customName}});
+    }
+    if(ref.kind==StageSlotKind::Global) {
+        return customName.empty()
+            ? Trf(Tx::slot_global,{{"index",idx}})
+            : Trf(Tx::slot_global_named,{{"index",idx},{"name",customName}});
+    }
+    return Tr(Tx::slot_orig_full);
 }
 }
 
@@ -144,6 +167,7 @@ void SetupStyle(float size,float uiScale) {
     io.LogFilename=nullptr;
     io.ConfigFlags|=ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags|=ImGuiConfigFlags_NoMouseCursorChange;
+    io.ConfigWindowsMoveFromTitleBarOnly=true;
 
     static ImVector<ImWchar> ranges;
     ranges.clear();
@@ -251,23 +275,157 @@ void Panel::SyncSelectionForTarget() {
     if(!wholeSongMode_ && sources.size()>1) {
         selectedStage_=EffectiveTargetForSource(cat.get(),sourceStageSel_);
     } else {
-        const auto target=ResolveTarget(settings,sourcePv_,bindToSlot_?activeSlot_.slot:SlotRef{});
+        const auto target=ResolveTarget(settings,sourcePv_);
         if(!target.stage.empty())
             if(const auto* st=cat->FindStageByName(target.stage)) selectedStage_=st->index;
     }
     // 方案 H：不再自动把右栏滚动到当前已选舞台，避免卷走收藏或导致画面乱跳。
 }
 
+StageSlotRef Panel::CurrentSlot() const {
+    return sourcePv_>0?ActiveStageSlotFor(settings,sourcePv_):StageSlotRef{StageSlotKind::Orig,0};
+}
+
+const StageSlotData* Panel::ReadSlotData(StageSlotRef ref) const {
+    if(ref.kind==StageSlotKind::Song && sourcePv_>0) {
+        const auto it=settings.songSlots.find(sourcePv_);
+        if(it!=settings.songSlots.end() && ref.index>=0 && static_cast<size_t>(ref.index)<it->second.slots.size())
+            return &it->second.slots[static_cast<size_t>(ref.index)];
+    } else if(ref.kind==StageSlotKind::Global) {
+        if(ref.index>=0 && static_cast<size_t>(ref.index)<settings.globalSlots.size())
+            return &settings.globalSlots[static_cast<size_t>(ref.index)];
+    }
+    return nullptr;
+}
+
+StageSlotData* Panel::MutableSlotData(StageSlotRef ref) {
+    if(ref.kind==StageSlotKind::Song && sourcePv_>0 && ref.index>=0 && ref.index<kMaxSongStageSlots) {
+        auto& cfg=settings.songSlots[sourcePv_];
+        if(static_cast<size_t>(ref.index)>=cfg.slots.size()) cfg.slots.resize(static_cast<size_t>(ref.index+1));
+        return &cfg.slots[static_cast<size_t>(ref.index)];
+    }
+    if(ref.kind==StageSlotKind::Global && ref.index>=0 && ref.index<kMaxGlobalStageSlots) {
+        if(static_cast<size_t>(ref.index)>=settings.globalSlots.size()) settings.globalSlots.resize(static_cast<size_t>(ref.index+1));
+        return &settings.globalSlots[static_cast<size_t>(ref.index)];
+    }
+    return nullptr;
+}
+
+std::string Panel::FormatSlotButtonLabel(StageSlotRef ref,bool compact) const {
+    if(ref.kind==StageSlotKind::Orig) return Tr(compact?Tx::slot_orig:Tx::slot_orig_full);
+    const auto* data=ReadSlotData(ref);
+    const std::string name=data?data->name:std::string();
+    const std::string idx=std::to_string(ref.index+1);
+    if(ref.kind==StageSlotKind::Song) {
+        if(compact) return name.empty()?idx:Trf(Tx::slot_song_named,{{"index",idx},{"name",name}});
+        return name.empty()?Trf(Tx::slot_song,{{"index",idx}}):Trf(Tx::slot_song_named,{{"index",idx},{"name",name}});
+    }
+    if(ref.kind==StageSlotKind::Global) {
+        if(compact) return name.empty()?("G"+idx):Trf(Tx::slot_global_named,{{"index",idx},{"name",name}});
+        return name.empty()?Trf(Tx::slot_global,{{"index",idx}}):Trf(Tx::slot_global_named,{{"index",idx},{"name",name}});
+    }
+    return Tr(Tx::slot_orig);
+}
+
+void Panel::SwitchSlot(StageSlotRef ref) {
+    if(sourcePv_<=0 || !ref.IsValid()) return;
+    if(ref.kind==StageSlotKind::Global) {
+        if(static_cast<size_t>(ref.index)>=settings.globalSlots.size())
+            settings.globalSlots.resize(static_cast<size_t>(ref.index+1));
+        settings.activeGlobalSlot=ref.index;
+    } else if(ref.kind==StageSlotKind::Orig) {
+        settings.activeGlobalSlot=-1;
+        if(auto it=settings.songSlots.find(sourcePv_);it!=settings.songSlots.end()) {
+            if(it->second.slots.empty() && IsKeepOriginal(settings.targetStage))
+                settings.songSlots.erase(it);
+            else
+                it->second.active=ref;
+        }
+    } else {
+        auto& cfg=settings.songSlots[sourcePv_];
+        if(static_cast<size_t>(ref.index)>=cfg.slots.size()) return;
+        settings.activeGlobalSlot=-1;
+        cfg.active=ref;
+    }
+    const bool ok=Save();
+    SyncSelectionForTarget();
+    const auto* data=ReadSlotData(ref);
+    SetStatus(ok?Trf(Tx::slot_switched,{{"slot",StageSlotDisplayName(ref,data?data->name:std::string())}}).c_str():Tr(Tx::action_save_failed),!ok);
+}
+
+void Panel::CreateSongSlot(bool copyCurrent) {
+    if(sourcePv_<=0) return;
+    auto& cfg=settings.songSlots[sourcePv_];
+    if(static_cast<int>(cfg.slots.size())>=kMaxSongStageSlots) return;
+    StageSlotData fresh{};
+    if(copyCurrent) {
+        if(const auto* cur=ReadSlotData(cfg.active)) {
+            fresh=*cur;
+            fresh.name.clear();
+        }
+    }
+    const int newIdx=static_cast<int>(cfg.slots.size());
+    cfg.slots.push_back(std::move(fresh));
+    cfg.active=StageSlotRef{StageSlotKind::Song,newIdx};
+    settings.activeGlobalSlot=-1;
+    const bool ok=Save();
+    SyncSelectionForTarget();
+    const std::string slotTitle=StageSlotDisplayName(cfg.active,{});
+    SetStatus(ok?Trf(copyCurrent?Tx::slot_duplicated:Tx::slot_created,{{"slot",slotTitle}}).c_str():Tr(Tx::action_save_failed),!ok);
+}
+
+void Panel::DeleteSongSlot(int index) {
+    if(sourcePv_<=0) return;
+    const auto it=settings.songSlots.find(sourcePv_);
+    if(it==settings.songSlots.end()) return;
+    auto& cfg=it->second;
+    if(index<0 || static_cast<size_t>(index)>=cfg.slots.size()) return;
+    cfg.slots.erase(cfg.slots.begin()+index);
+    if(cfg.active.kind==StageSlotKind::Song) {
+        if(cfg.slots.empty()) cfg.active=StageSlotRef{StageSlotKind::Orig,0};
+        else if(cfg.active.index==index) cfg.active=StageSlotRef{StageSlotKind::Song,std::min(index,static_cast<int>(cfg.slots.size())-1)};
+        else if(cfg.active.index>index) cfg.active.index-=1;
+    }
+    if(cfg.slots.empty() && cfg.active.kind==StageSlotKind::Orig) settings.songSlots.erase(it);
+    const bool ok=Save();
+    SyncSelectionForTarget();
+    SetStatus(Tr(ok?Tx::slot_deleted:Tx::action_save_failed),!ok);
+}
+
+void Panel::ClearSlot(StageSlotRef ref) {
+    if(auto* data=MutableSlotData(ref)) {
+        data->stage.clear();
+        data->scope.reset();
+        data->perSource.clear();
+        selectedStage_=-1;
+        const bool ok=Save();
+        SyncSelectionForTarget();
+        SetStatus(Tr(ok?Tx::action_restored:Tx::action_save_failed),!ok);
+    }
+}
+
+void Panel::StepSlot(int delta) {
+    if(sourcePv_<=0 || delta==0) return;
+    const StageSlotRef cur=CurrentSlot();
+    const StageSlotRef next=StepStageSlot(settings,sourcePv_,cur,delta);
+    if(next==cur) return;
+    SwitchSlot(next);
+}
+
 int32_t Panel::EffectiveTargetForSource(const StageCatalog* cat,int32_t sourceStage) const {
     if(!cat || sourcePv_<=0 || sourceStage<0) return -1;
     const auto* src=cat->FindStage(sourceStage);
     if(!src) return -1;
-    if(const auto it=settings.perSource.find(PvStageKey{sourcePv_,src->name});it!=settings.perSource.end()) {
-        if(IsKeepOriginal(it->second)) return -1;
-        if(const auto* dst=cat->FindStageByName(it->second)) return dst->index;
-        return -1;
+    const StageSlotRef cur=CurrentSlot();
+    if(cur.kind==StageSlotKind::Orig) return -1;
+    if(const auto* slot=ReadSlotData(cur)) {
+        if(const auto it=slot->perSource.find(src->name);it!=slot->perSource.end()) {
+            if(IsKeepOriginal(it->second)) return -1;
+            if(const auto* dst=cat->FindStageByName(it->second)) return dst->index;
+            return -1;
+        }
     }
-    const auto resolved=ResolveTarget(settings,sourcePv_,bindToSlot_?activeSlot_.slot:SlotRef{});
+    const auto resolved=ResolveTarget(settings,sourcePv_);
     if(resolved.stage.empty()) return -1;
     if(resolved.scope==SwapScope::Main) {
         const auto* song=cat->FindSong(sourcePv_);
@@ -279,24 +437,23 @@ int32_t Panel::EffectiveTargetForSource(const StageCatalog* cat,int32_t sourceSt
 
 void Panel::RestoreSourceStage(const StageCatalog* cat,int32_t sourceStage) {
     if(!cat || sourcePv_<=0 || sourceStage<0) return;
+    const StageSlotRef cur=CurrentSlot();
+    if(cur.kind==StageSlotKind::Orig) return;
+    if(cur.kind==StageSlotKind::Global) { Restore(); return; }
     const auto* src=cat->FindStage(sourceStage);
     if(!src) return;
-    const PvStageKey key{sourcePv_,src->name};
-    if(!ResolveTarget(settings,sourcePv_,activeSlot_.slot).stage.empty()) settings.perSource[key]="none";
-    else settings.perSource.erase(key);
+    auto* slot=MutableSlotData(cur);
+    if(!slot) return;
+    if(!IsKeepOriginal(slot->stage)) slot->perSource[src->name]="none";
+    else slot->perSource.erase(src->name);
     if(sourceStageSel_==sourceStage) selectedStage_=-1;
     const bool ok=Save();
     SetStatus(Tr(ok?Tx::action_source_restored:Tx::action_save_failed),!ok);
-    if(diagnostic) diagnostic("面板：PV"+std::to_string(sourcePv_)+" 逐个映射 "+src->name+" 恢复原样"+(ok?" 已保存":" 保存失败"));
+    if(diagnostic) diagnostic("面板：PV"+std::to_string(sourcePv_)+" ["+FormatStageSlotRef(cur)+"] 逐个映射 "+src->name+" 恢复原样"+(ok?" 已保存":" 保存失败"));
 }
 
 void Panel::SetSourceSong(int32_t pvId) {
     sourcePv_=pvId;
-    if(activeSlot_.valid && activeSlot_.slot.IsValid()) {
-        bindToSlot_=settings.perPvSlot.contains(PvSlotKey{pvId,activeSlot_.slot});
-    } else {
-        bindToSlot_=false;
-    }
     SyncSelectionForTarget();
     status_.clear();
 }
@@ -305,81 +462,72 @@ void Panel::Apply(const StageCatalog* cat,int32_t stage) {
     if(sourcePv_<=0) { SetStatus(Tr(Tx::action_need_song),true); return; }
     const auto* st=cat?cat->FindStage(stage):nullptr;
     if(!st) { SetStatus(Tr(Tx::action_select_first),true); return; }
+    StageSlotRef cur=CurrentSlot();
+    // 若当前停在 [原]，点击替换时自动切入本曲槽位 1（空曲自动建槽位 1；已有槽位时直接切回槽位 1，不再暗中堆新槽位）。
+    if(cur.kind==StageSlotKind::Orig) {
+        auto& cfg=settings.songSlots[sourcePv_];
+        if(cfg.slots.empty()) cfg.slots.push_back(StageSlotData{});
+        cfg.active=StageSlotRef{StageSlotKind::Song,0};
+        settings.activeGlobalSlot=-1;
+        cur=cfg.active;
+    }
+    auto* slot=MutableSlotData(cur);
+    if(!slot) return;
     const auto sources=SourceStages(cat);
-    const bool isPerSource=(!wholeSongMode_ && sources.size()>1);
+    const bool isPerSource=(cur.kind!=StageSlotKind::Global && !wholeSongMode_ && sources.size()>1);
     if(isPerSource) {
         const auto* src=cat->FindStage(sourceStageSel_);
         if(!src) { SetStatus(Tr(Tx::action_need_source),true); return; }
-        const PvStageKey key{sourcePv_,src->name};
         if(_stricmp(src->name.c_str(),st->name.c_str())==0) {
-            if(!ResolveTarget(settings,sourcePv_,activeSlot_.slot).stage.empty()) settings.perSource[key]="none";
-            else settings.perSource.erase(key);
+            if(!IsKeepOriginal(slot->stage)) slot->perSource[src->name]="none";
+            else slot->perSource.erase(src->name);
         } else {
-            settings.perSource[key]=st->name;
+            slot->perSource[src->name]=st->name;
         }
         selectedStage_=stage;
         const bool ok=Save();
         SetStatus(Tr(ok?Tx::action_source_saved:Tx::action_save_failed),!ok);
-        if(diagnostic) diagnostic("面板：PV"+std::to_string(sourcePv_)+" 逐个映射 "+src->name+" -> "+st->name+(ok?" 已保存":" 保存失败"));
+        if(diagnostic) diagnostic("面板：PV"+std::to_string(sourcePv_)+" ["+FormatStageSlotRef(cur)+"] 逐个映射 "+src->name+" -> "+st->name+(ok?" 已保存":" 保存失败"));
         return;
     }
-    // 整首统一替换：清除旧的逐条映射，避免互相覆盖。
-    for(auto it=settings.perSource.lower_bound(PvStageKey{sourcePv_,{}});it!=settings.perSource.end() && it->first.pvId==sourcePv_;)
-        it=settings.perSource.erase(it);
-    const bool useSlot=bindToSlot_ && activeSlot_.valid && activeSlot_.slot.IsValid();
-    if(useSlot) {
-        settings.perPvSlot[PvSlotKey{sourcePv_,activeSlot_.slot}]=PvOverride{st->name,SwapScope::All};
-    } else {
-        settings.perPv[sourcePv_]=PvOverride{st->name,SwapScope::All};
-    }
+    // 整首统一替换：清除本槽位旧的逐条映射，避免互相覆盖。
+    slot->perSource.clear();
+    slot->stage=st->name;
+    slot->scope=SwapScope::All;
     selectedStage_=stage;
     const bool ok=Save();
     SetStatus(Tr(ok?Tx::action_saved:Tx::action_save_failed),!ok);
     if(diagnostic) {
-        const std::string slotInfo=useSlot?(" ["+FormatSlotKey(activeSlot_.slot)+"]"):std::string();
-        diagnostic("面板：PV"+std::to_string(sourcePv_)+slotInfo+" -> "+st->name+"（all）"+(ok?" 已保存":" 保存失败"));
+        diagnostic("面板：PV"+std::to_string(sourcePv_)+" ["+FormatStageSlotRef(cur)+"] -> "+st->name+"（all）"+(ok?" 已保存":" 保存失败"));
     }
 }
 
 void Panel::Restore() {
     if(sourcePv_<=0) { SetStatus(Tr(Tx::action_need_song),true); return; }
-    if(perSourceMode_) {
+    const StageSlotRef cur=CurrentSlot();
+    if(cur.kind==StageSlotKind::Orig) return;
+    auto* slot=MutableSlotData(cur);
+    if(!slot) return;
+    if(cur.kind!=StageSlotKind::Global && perSourceMode_) {
         const auto cat=readCatalog?readCatalog():nullptr;
         const auto* src=cat?cat->FindStage(sourceStageSel_):nullptr;
         if(!src) { SetStatus(Tr(Tx::action_need_source),true); return; }
-        const PvStageKey key{sourcePv_,src->name};
-        // 有整首 / 主舞台设置时写 none 才能让这个源舞台保持原样，否则直接删除。
-        if(!ResolveTarget(settings,sourcePv_,activeSlot_.slot).stage.empty()) settings.perSource[key]="none";
-        else settings.perSource.erase(key);
+        if(!IsKeepOriginal(slot->stage)) slot->perSource[src->name]="none";
+        else slot->perSource.erase(src->name);
         selectedStage_=-1;
         const bool ok=Save();
         SetStatus(Tr(ok?Tx::action_source_restored:Tx::action_save_failed),!ok);
-        if(diagnostic) diagnostic("面板：PV"+std::to_string(sourcePv_)+" 逐个映射 "+src->name+" 恢复原样"+(ok?" 已保存":" 保存失败"));
+        if(diagnostic) diagnostic("面板：PV"+std::to_string(sourcePv_)+" ["+FormatStageSlotRef(cur)+"] 逐个映射 "+src->name+" 恢复原样"+(ok?" 已保存":" 保存失败"));
         return;
     }
-    // 整首恢复时同时清除本曲的逐个映射。
-    for(auto it=settings.perSource.lower_bound(PvStageKey{sourcePv_,{}});it!=settings.perSource.end() && it->first.pvId==sourcePv_;)
-        it=settings.perSource.erase(it);
-    const bool useSlot=bindToSlot_ && activeSlot_.valid && activeSlot_.slot.IsValid();
-    if(useSlot) {
-        const PvSlotKey key{sourcePv_,activeSlot_.slot};
-        if(settings.perPvSlot.contains(key)) {
-            settings.perPvSlot.erase(key);
-        } else if(!ResolveTarget(settings,sourcePv_,SlotRef{}).stage.empty()) {
-            // 本曲通用或全局设置了舞台，但用户要求该槽位恢复原舞台，则写入 none 覆盖。
-            settings.perPvSlot[key]=PvOverride{"none",std::nullopt};
-        }
-    } else {
-        // 有全局目标时写 none 才能让本曲保持原样，否则直接删除单曲设置。
-        if(!IsKeepOriginal(settings.targetStage)) settings.perPv[sourcePv_]=PvOverride{"none",std::nullopt};
-        else settings.perPv.erase(sourcePv_);
-    }
+    slot->perSource.clear();
+    slot->stage.clear();
+    slot->scope.reset();
     selectedStage_=-1;
     const bool ok=Save();
     SetStatus(Tr(ok?Tx::action_restored:Tx::action_save_failed),!ok);
     if(diagnostic) {
-        const std::string slotInfo=useSlot?(" ["+FormatSlotKey(activeSlot_.slot)+"]"):std::string();
-        diagnostic("面板：PV"+std::to_string(sourcePv_)+slotInfo+" 恢复原舞台"+(ok?" 已保存":" 保存失败"));
+        diagnostic("面板：PV"+std::to_string(sourcePv_)+" ["+FormatStageSlotRef(cur)+"] 恢复原舞台"+(ok?" 已保存":" 保存失败"));
     }
 }
 
@@ -387,8 +535,7 @@ bool Panel::ShouldDrawBadge() {
     if(open || !settings.showBadge || !settings.enabled || !readSongSelect) return false;
     const auto sel=readSongSelect();
     if(!sel.inSongSelect) return false;
-    const ActiveSlotInfo slot=readActiveSlot?readActiveSlot():ActiveSlotInfo{};
-    return !ResolveTarget(settings,sel.pvId,slot.slot).stage.empty() || HasSourceMappings(settings,sel.pvId);
+    return !ResolveTarget(settings,sel.pvId).stage.empty() || HasSourceMappings(settings,sel.pvId);
 }
 
 void Panel::Promote() {
@@ -418,41 +565,54 @@ void Panel::OnUserClosed() {
     if(autoOpened_ && lastConfirming_) autoDismissed_=true;
     autoOpened_=false;
     passive=false;
+    passiveTextInput=false;
+    passiveMouseOver=false;
+    focusSearch_=false;
+    clearImGuiFocus_=true;
     pendingQuickApply_=false;
     pendingQuickRestore_=false;
+    pendingToggleFavorite_=false;
+    pendingMove_=0;
+}
+
+void Panel::OnWindowDeactivated() {
+    open=false;
+    autoOpened_=false;
+    passive=false;
+    passiveTextInput=false;
+    passiveMouseOver=false;
+    focusSearch_=false;
+    clearImGuiFocus_=true;
+    pendingQuickApply_=false;
+    pendingQuickRestore_=false;
+    pendingToggleFavorite_=false;
+    pendingMove_=0;
+    hotMode_=false;
 }
 
 bool Panel::WantsFrame() {
     if(open || ShouldDrawBadge()) return true;
     if(!readSongSelect) return false;
     const auto sel=readSongSelect();
-    return sel.confirming!=lastConfirming_ || (sel.confirming && settings.autoOpenOnConfirm && !autoDismissed_);
+    const bool windowActive=!isWindowActive || isWindowActive();
+    return sel.confirming!=lastConfirming_ || (windowActive && sel.confirming && settings.autoOpenOnConfirm && !autoDismissed_);
 }
 
 void Panel::Draw() {
     const auto catalog=readCatalog?readCatalog():nullptr;
     const StageCatalog* cat=catalog.get();
     const SongSelectState sel=readSongSelect?readSongSelect():SongSelectState{};
-    const ActiveSlotInfo newSlot=readActiveSlot?readActiveSlot():ActiveSlotInfo{};
-    const bool slotChanged=(newSlot.valid!=activeSlot_.valid || newSlot.slot!=activeSlot_.slot);
-    activeSlot_=newSlot;
     if(follow_ && (sel.inSongSelect || sel.confirming) && sel.pvId>0 && sel.pvId!=sourcePv_) SetSourceSong(sel.pvId);
-    else if(slotChanged && sourcePv_>0) {
-        if(activeSlot_.valid && activeSlot_.slot.IsValid()) {
-            bindToSlot_=settings.perPvSlot.contains(PvSlotKey{sourcePv_,activeSlot_.slot});
-        } else {
-            bindToSlot_=false;
-        }
-        SyncSelectionForTarget();
-    }
-    // 确认窗口：进入时自动以旁观模式打开，离开时收起自动打开的面板。
+    const bool windowActive=!isWindowActive || isWindowActive();
+    // 确认窗口：仅窗口处于前台激活态时自动以旁观模式打开，离开时收起自动打开的面板。
     if(sel.confirming && !lastConfirming_) autoDismissed_=false;
-    if(sel.confirming && settings.autoOpenOnConfirm && !open && !autoDismissed_) {
+    if(windowActive && sel.confirming && settings.autoOpenOnConfirm && !open && !autoDismissed_) {
         if(sel.pvId>0 && sel.pvId!=sourcePv_) SetSourceSong(sel.pvId);
         open=true;
         passive=true;
         autoOpened_=true;
         firstFrame_=true;
+        clearImGuiFocus_=true;
         if(onOpen) onOpen();
         if(diagnostic) diagnostic("确认窗口打开（选曲状态 "+std::to_string(sel.selectorState)+"），自动以旁观模式弹出 PV"+std::to_string(sel.pvId)+" 舞台面板。");
     }
@@ -481,7 +641,7 @@ void Panel::Draw() {
     // PV 播放中按热键：显示精简的播中热切窗口；离开 PV 时自动收起。
     const HotSwitchState hot=readHotSwitch?readHotSwitch():HotSwitchState{};
     if(hot.inPv && !sel.inSongSelect && !sel.confirming) {
-        if(!hotMode_) { hotMode_=true; hotSelected_=-2; hotScroll_=true; firstFrame_=true; }
+        if(!hotMode_) { hotMode_=true; hotSelected_=-2; hotScroll_=true; firstHotFrame_=true; }
         DrawHotWindow(cat,hot);
         return;
     }
@@ -574,11 +734,11 @@ void Panel::DrawHotWindow(const StageCatalog* cat,const HotSwitchState& hot) {
     const auto& io=ImGui::GetIO();
     const float w=std::clamp(io.DisplaySize.x*0.30f,420.0f,std::max(420.0f,io.DisplaySize.x-40.0f));
     const float h=std::clamp(io.DisplaySize.y*0.62f,320.0f,std::max(320.0f,io.DisplaySize.y-40.0f));
-    if(firstFrame_ || io.DisplaySize.x!=lastDisplay_.x || io.DisplaySize.y!=lastDisplay_.y) {
+    if(firstHotFrame_ || io.DisplaySize.x!=lastHotDisplay_.x || io.DisplaySize.y!=lastHotDisplay_.y) {
         ImGui::SetNextWindowPos({io.DisplaySize.x-w-io.DisplaySize.x*0.02f,io.DisplaySize.y*0.06f},ImGuiCond_Always);
         ImGui::SetNextWindowSize({w,h},ImGuiCond_Always);
-        lastDisplay_=io.DisplaySize;
-        firstFrame_=false;
+        lastHotDisplay_=io.DisplaySize;
+        firstHotFrame_=false;
     }
     ImGui::SetNextWindowBgAlpha(0.92f);
     std::string nameBuf;
@@ -594,7 +754,7 @@ void Panel::DrawHotWindow(const StageCatalog* cat,const HotSwitchState& hot) {
         hotScroll_=true;
     }
     pendingMove_=0;
-    if(ImGui::Begin(ThemedWindowName(title,nameBuf),&keepOpen,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse)) {
+    if(ImGui::Begin(ThemedWindowName(title,nameBuf,"DivaStageSwapHot"),&keepOpen,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse)) {
         DrawThemedWindowFrame(title);
         const ImVec2 winPos=ImGui::GetWindowPos(),winSize=ImGui::GetWindowSize();
         hdrBackgroundBounds={winPos.x,winPos.y,winPos.x+winSize.x,winPos.y+winSize.y};
@@ -619,7 +779,7 @@ void Panel::DrawHotWindow(const StageCatalog* cat,const HotSwitchState& hot) {
             ImGui::PopTextWrapPos();
             if(settings.thumbnailStudio) {
                 const char* label=Tr(studio.running?Tx::studio_stop:Tx::studio_turn_off);
-                if(ThemedTabButton(L(label,"studio_stop").c_str(),false,{ImGui::CalcTextSize(label).x+40.0f,ImGui::GetFrameHeight()+8.0f})) {
+                if(ThemedSecondaryButton(L(label,"studio_stop").c_str(),{ImGui::CalcTextSize(label).x+32.0f,ImGui::GetFrameHeight()+6.0f})) {
                     settings.thumbnailStudio=false;
                     const bool ok=Save();
                     if(diagnostic) diagnostic(std::string("面板：关闭摄影棚模式")+(ok?"":"（保存失败）"));
@@ -702,10 +862,10 @@ void Panel::DrawHotWindow(const StageCatalog* cat,const HotSwitchState& hot) {
 }
 
 void Panel::DrawBadge(const SongSelectState& sel,const StageCatalog* cat) {
-    const auto target=ResolveTarget(settings,sel.pvId,activeSlot_.slot);
+    const auto target=ResolveTarget(settings,sel.pvId);
     std::string stage=target.stage;
     if(cat) if(const auto* st=cat->FindStageByName(target.stage)) stage=StageTitle(cat,*st);
-    if(target.fromSlot && target.matchedSlot.IsValid()) stage+=" ["+SlotLabel(target.matchedSlot)+"]";
+    if(target.fromSlot && target.matchedSlot.IsValid()) stage+=" ["+StageSlotDisplayName(target.matchedSlot,target.slotName)+"]";
     if(HasSourceMappings(settings,sel.pvId)) stage=stage.empty()?std::string(Tr(Tx::mode_per_source)):stage+" + "+Tr(Tx::mode_per_source);
     const std::string text=Trf(Tx::badge_text,{{"stage",stage}})+"  ["+FormatHotkey(hotkey)+"]";
     const auto& io=ImGui::GetIO();
@@ -739,6 +899,7 @@ void Panel::DrawWindow(const StageCatalog* cat,const SongSelectState& sel) {
     }
     if(clearImGuiFocus_) {
         ImGui::ClearActiveID();
+        ImGui::SetWindowFocus(nullptr);
         clearImGuiFocus_=false;
     }
     if(pendingQuickApply_) {
@@ -784,16 +945,16 @@ void Panel::DrawWindow(const StageCatalog* cat,const SongSelectState& sel) {
             }
         }
         const auto status=readStatus?readStatus():RuntimeStatus{};
-        // 页签（参照 DivaInGameSearch：仅首项留斜切 overhang，相邻标签间距 4px 紧凑贴合）
+        // 顶层导航页签（对齐 DivaInGameSearch 规范：高 36*S、水平留白 +28*S、首项留斜切 overhang、间距 4*S 紧密贴合）
         const float tabGap=4.0f*S;
-        const float overhang=ThemedTabOverhang(ImGui::GetFrameHeight()+6.0f);
+        const float overhang=ThemedTabOverhang(36.0f*S);
         if(overhang>0) ImGui::SetCursorPosX(ImGui::GetCursorPosX()+overhang);
         const std::string configuredLabel=Trf(Tx::tab_configured,{{"count",std::to_string(CountConfiguredOverrides(settings))}});
-        if(Segment(L(Tr(Tx::tab_stages),"tab0").c_str(),tab_==0,100.0f*S)) tab_=0;
+        if(TopTab(L(Tr(Tx::tab_stages),"tab0").c_str(),tab_==0,104.0f*S,S)) tab_=0;
         ImGui::SameLine(0,tabGap);
-        if(Segment(L(configuredLabel.c_str(),"tab1").c_str(),tab_==1,100.0f*S)) tab_=1;
+        if(TopTab(L(configuredLabel.c_str(),"tab1").c_str(),tab_==1,104.0f*S,S)) tab_=1;
         ImGui::SameLine(0,tabGap);
-        if(Segment(L(Tr(Tx::tab_options),"tab2").c_str(),tab_==2,84.0f*S)) tab_=2;
+        if(TopTab(L(Tr(Tx::tab_options),"tab2").c_str(),tab_==2,84.0f*S,S)) tab_=2;
         {
             const bool pearl=CurrentUiTheme()==UiTheme::Pearl;
             const std::string badgeText=panelFocused?std::string(Tr(Tx::app_focused_hint)):std::string(Tr(Tx::app_passive_hint));
@@ -1064,36 +1225,44 @@ void Panel::DrawMappingPane(const StageCatalog* cat,float width,bool narrow) {
         ImGui::Dummy({innerW,lineH+2.0f*S});
         if(!narrow) {
             ImGui::Checkbox(L(Tr(Tx::source_follow),"follow").c_str(),&follow_);
-            if(activeSlot_.valid && activeSlot_.slot.IsValid()) {
-                const std::string slotChk=Trf(Tx::slot_bind_checkbox,{{"slot",SlotLabel(activeSlot_.slot)}});
-                if(ImGui::Checkbox(L(slotChk.c_str(),"bind_slot").c_str(),&bindToSlot_)) SyncSelectionForTarget();
-            }
         }
     }
 
-    // 顶部快捷操作：整首统一 / 全部还原
+    // 独立舞台槽位栏（方案 2：均衡态就地矩形槽位条 + 全局防误改条；专注刷图态折成单行步进器）
+    if(sourcePv_>0 && song && song->stageFields>0) {
+        DrawSlotBar(cat,innerW,narrow);
+    }
+
+    // 顶部快捷操作：按当前槽位类型按需显示（原舞台隐藏；全局仅保留清空；本曲多舞台保留整首统一/全部还原）
+    const StageSlotRef curSlot=CurrentSlot();
     if(sourcePv_>0 && song && song->stageFields>0) {
         const float btnH=ImGui::GetFrameHeight()+2.0f*S;
-        if(multiStage) {
-            const float halfW=(innerW-4.0f*S)*0.5f;
-            if(ThemedTabButton(L(Tr(Tx::source_whole_song),"m_whole").c_str(),wholeSongMode_,{halfW,btnH})) {
-                wholeSongMode_=true;
-                perSourceMode_=false;
-                galleryFocus_=false;
-                SyncSelectionForTarget();
+        if(curSlot.kind==StageSlotKind::Song) {
+            if(multiStage) {
+                const float halfW=(innerW-4.0f*S)*0.5f;
+                if(ThemedRectButton(L(Tr(Tx::source_whole_song),"m_whole").c_str(),wholeSongMode_,{halfW,btnH})) {
+                    wholeSongMode_=true;
+                    perSourceMode_=false;
+                    galleryFocus_=false;
+                    SyncSelectionForTarget();
+                }
+                ImGui::SameLine(0,4.0f*S);
+                if(ThemedRectButton(L(Tr(Tx::source_restore_all),"m_reset").c_str(),false,{halfW,btnH})) {
+                    const bool prevPer=perSourceMode_;
+                    perSourceMode_=false;
+                    Restore();
+                    perSourceMode_=prevPer;
+                    SyncSelectionForTarget();
+                }
+            } else if(!narrow) {
+                if(ThemedRectButton(L(Tr(Tx::action_restore),"m_reset1").c_str(),false,{innerW,btnH})) {
+                    Restore();
+                    SyncSelectionForTarget();
+                }
             }
-            ImGui::SameLine(0,4.0f*S);
-            if(ThemedSecondaryButton(L(Tr(Tx::source_restore_all),"m_reset").c_str(),{halfW,btnH})) {
-                const bool prevPer=perSourceMode_;
-                perSourceMode_=false;
-                Restore();
-                perSourceMode_=prevPer;
-                SyncSelectionForTarget();
-            }
-        } else if(!narrow) {
-            if(ThemedSecondaryButton(L(Tr(Tx::action_restore),"m_reset1").c_str(),{innerW,btnH})) {
-                Restore();
-                SyncSelectionForTarget();
+        } else if(curSlot.kind==StageSlotKind::Global && !narrow) {
+            if(ThemedRectButton(L(Tr(Tx::slot_menu_clear),"m_reset_g").c_str(),false,{innerW,btnH})) {
+                ClearSlot(curSlot);
             }
         }
         ImGui::Separator();
@@ -1264,6 +1433,149 @@ void Panel::DrawMappingPane(const StageCatalog* cat,float width,bool narrow) {
     ImGui::EndChild();
 }
 
+void Panel::DrawSlotManagePopup(const StageCatalog* cat,StageSlotRef target) {
+    (void)cat;
+    const bool isSong=(target.kind==StageSlotKind::Song);
+    const bool isGlobal=(target.kind==StageSlotKind::Global);
+    if(isSong || isGlobal) {
+        if(ImGui::MenuItem(Tr(Tx::slot_menu_rename))) {
+            renameTarget_=target;
+            const auto* d=ReadSlotData(target);
+            std::snprintf(renameBuf_,sizeof(renameBuf_),"%s",d?d->name.c_str():"");
+            openRenamePopup_=true;
+        }
+        if(ImGui::MenuItem(Tr(Tx::slot_menu_clear))) {
+            ClearSlot(target);
+        }
+    }
+    if(isSong) {
+        ImGui::Separator();
+        if(ImGui::MenuItem(Tr(Tx::slot_menu_delete))) {
+            DeleteSongSlot(target.index);
+        }
+    }
+}
+
+void Panel::DrawSlotBar(const StageCatalog* cat,float width,bool narrow) {
+    const float S=std::max(uiScaleEffective,0.65f);
+    const float btnH=ImGui::GetFrameHeight()+2.0f*S;
+    const float gap=4.0f*S;
+    const StageSlotRef cur=CurrentSlot();
+    const auto songIt=settings.songSlots.find(sourcePv_);
+    const size_t songSlotCount=(songIt!=settings.songSlots.end())?songIt->second.slots.size():0;
+
+    // 均衡态与专注态统一使用轻量步进下拉条：[<] [完整方案名 ▼] [>]，不缩单字、不插厚重提示横幅
+    const float stepW=(narrow?24.0f:28.0f)*S;
+    const float midW=std::max(40.0f*S,width-stepW*2.0f-gap*2.0f);
+    if(ThemedRectButton("<##slot_prev",false,{stepW,btnH})) StepSlot(-1);
+    ImGui::SameLine(0,gap);
+    std::string curLbl=FormatSlotButtonLabel(cur,false);
+    if(!narrow) curLbl+="  ▼";
+    const bool isActive=cur.kind!=StageSlotKind::Orig;
+    if(ThemedRectButton(L(curLbl.c_str(),"slot_mid").c_str(),isActive,{midW,btnH})) {
+        ImGui::OpenPopup("###slot_picker_popup");
+    }
+    if(ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        ImGui::OpenPopup("###slot_picker_popup");
+    }
+    if(ImGui::IsItemHovered()) {
+        const auto* d=ReadSlotData(cur);
+        std::string tip=StageSlotDisplayName(cur,d?d->name:std::string());
+        if(cur.kind==StageSlotKind::Orig) {
+            tip+="\n"+std::string(Tr(Tx::slot_orig_hint));
+        } else if(d && !d->stage.empty()) {
+            const auto* st=cat?cat->FindStageByName(d->stage):nullptr;
+            tip+="\n→ "+(st?StageTitle(cat,*st):d->stage);
+        } else if(d && !d->perSource.empty()) {
+            tip+="\n→ "+std::string(Tr(Tx::mode_per_source));
+        } else {
+            tip+="\n"+std::string(Tr(Tx::slot_empty));
+        }
+        ImGui::SetTooltip("%s",tip.c_str());
+    }
+    ImGui::SameLine(0,gap);
+    if(ThemedRectButton(">##slot_next",false,{stepW,btnH})) StepSlot(1);
+
+    // 统一方案选择与管理下拉菜单：原曲默认 / 本曲方案(+新建) / 全局方案 / 当前方案轻量管理
+    if(ImGui::BeginPopup("###slot_picker_popup")) {
+        auto formatSummary=[&](StageSlotRef ref) {
+            const auto* d=ReadSlotData(ref);
+            std::string label=StageSlotDisplayName(ref,d?d->name:std::string());
+            if(ref.kind!=StageSlotKind::Orig) {
+                if(d && !d->stage.empty()) {
+                    const auto* st=cat?cat->FindStageByName(d->stage):nullptr;
+                    label+="  —  "+(st?StageTitle(cat,*st):d->stage);
+                } else if(d && !d->perSource.empty()) {
+                    label+="  —  "+std::string(Tr(Tx::mode_per_source));
+                } else {
+                    label+="  —  "+std::string(Tr(Tx::slot_empty));
+                }
+            }
+            return label;
+        };
+
+        if(ImGui::MenuItem(L(Tr(Tx::slot_orig_full),"sp_orig").c_str(),nullptr,cur.kind==StageSlotKind::Orig)) {
+            SwitchSlot(StageSlotRef{StageSlotKind::Orig,0});
+        }
+
+        ImGui::Separator();
+        for(size_t i=0;i<songSlotCount;++i) {
+            const StageSlotRef ref{StageSlotKind::Song,static_cast<int>(i)};
+            const std::string lbl=formatSummary(ref);
+            if(ImGui::MenuItem(L(lbl.c_str(),("sp_s"+std::to_string(i)).c_str()).c_str(),nullptr,cur==ref)) {
+                SwitchSlot(ref);
+            }
+        }
+        if(static_cast<int>(songSlotCount)<kMaxSongStageSlots) {
+            const std::string addLbl="+ "+std::string(Tr(Tx::slot_add_hint));
+            if(ImGui::MenuItem(L(addLbl.c_str(),"sp_add").c_str())) {
+                CreateSongSlot(false);
+            }
+        }
+
+        ImGui::Separator();
+        for(int g=0;g<kMaxGlobalStageSlots;++g) {
+            const StageSlotRef ref{StageSlotKind::Global,g};
+            const std::string lbl=formatSummary(ref);
+            if(ImGui::MenuItem(L(lbl.c_str(),("sp_g"+std::to_string(g)).c_str()).c_str(),nullptr,cur==ref)) {
+                SwitchSlot(ref);
+            }
+        }
+
+        if(cur.kind!=StageSlotKind::Orig) {
+            ImGui::Separator();
+            DrawSlotManagePopup(cat,cur);
+        }
+        ImGui::EndPopup();
+    }
+
+    // 重命名弹窗
+    if(openRenamePopup_) {
+        openRenamePopup_=false;
+        ImGui::OpenPopup("###slot_rename");
+    }
+    if(ImGui::BeginPopup("###slot_rename")) {
+        ImGui::TextUnformatted(Tr(Tx::slot_rename_title));
+        ImGui::SetNextItemWidth(180.0f*S);
+        const bool enter=ImGui::InputText("###slot_rename_in",renameBuf_,sizeof(renameBuf_),ImGuiInputTextFlags_EnterReturnsTrue);
+        if(enter || ThemedRectButton(L(Tr(Tx::slot_rename_ok),"ren_ok").c_str(),true,{68.0f*S,btnH})) {
+            if(auto* d=MutableSlotData(renameTarget_)) {
+                std::string clean(renameBuf_);
+                for(char& c:clean) if(c=='\r' || c=='\n') c=' ';
+                d->name=clean;
+                const bool ok=Save();
+                SetStatus(Tr(ok?Tx::slot_renamed:Tx::action_save_failed),!ok);
+            }
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine(0,6.0f*S);
+        if(ThemedRectButton(L(Tr(Tx::slot_rename_cancel),"ren_cancel").c_str(),false,{68.0f*S,btnH})) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
 void Panel::DrawGalleryPane(const StageCatalog* cat,float width,bool focused) {
     const float S=std::max(uiScaleEffective,0.65f);
     const auto& pal=Palette();
@@ -1285,7 +1597,7 @@ void Panel::DrawGalleryPane(const StageCatalog* cat,float width,bool focused) {
         ImGui::SetNextItemWidth(searchW);
         const bool enter=ImGui::InputTextWithHint("###search",Tr(Tx::search_hint),search_,sizeof(search_),ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SameLine(0,8.0f*S);
-        if(ThemedTabButton(L(focusLabel,"gal_focus").c_str(),focused,{focusW,ImGui::GetFrameHeight()})) {
+        if(ThemedRectButton(L(focusLabel,"gal_focus").c_str(),focused,{focusW,ImGui::GetFrameHeight()})) {
             galleryFocus_=!galleryFocus_;
             focusBtnClicked=true;
         }
@@ -1310,40 +1622,56 @@ void Panel::DrawGalleryPane(const StageCatalog* cat,float width,bool focused) {
         }
     }
 
-    // 第二行：全部 / ★收藏(N) / 歌曲 / 通用 + 折叠同曲开关 + 右侧状态/数量（同 DivaInGameSearch 4px 紧凑斜切排布）
+    // 第二行：左侧仅放分类斜切 Tab（全部 / ★收藏 / 歌曲 / 通用），右侧靠右放「折叠同曲」Checkbox + 舞台数量/状态
     {
         const float tabGap=4.0f*S;
-        const float overhang=ThemedTabOverhang(ImGui::GetFrameHeight()+6.0f);
+        const float btnH=ImGui::GetFrameHeight()+2.0f*S;
+        const float rowY=ImGui::GetCursorPosY();
+        const float overhang=ThemedTabOverhang(btnH);
         if(overhang>0) ImGui::SetCursorPosX(ImGui::GetCursorPosX()+overhang);
         const std::string favLabel=Trf(Tx::search_filter_fav,{{"count",std::to_string(settings.favorites.size())}});
-        if(Segment(L(Tr(Tx::search_filter_all),"f0").c_str(),filter_==0,0)) { filter_=0; expandedGroupPv_=-1; }
+        if(SubTab(L(Tr(Tx::search_filter_all),"f0").c_str(),filter_==0,btnH,S)) { filter_=0; expandedGroupPv_=-1; }
         ImGui::SameLine(0,tabGap);
-        if(Segment(L(favLabel.c_str(),"f1").c_str(),filter_==1,0)) { filter_=1; expandedGroupPv_=-1; }
+        if(SubTab(L(favLabel.c_str(),"f1").c_str(),filter_==1,btnH,S)) { filter_=1; expandedGroupPv_=-1; }
         ImGui::SameLine(0,tabGap);
-        if(Segment(L(Tr(Tx::search_filter_song),"f2").c_str(),filter_==2,0)) { filter_=2; expandedGroupPv_=-1; }
+        if(SubTab(L(Tr(Tx::search_filter_song),"f2").c_str(),filter_==2,btnH,S)) { filter_=2; expandedGroupPv_=-1; }
         ImGui::SameLine(0,tabGap);
-        if(Segment(L(Tr(Tx::search_filter_common),"f3").c_str(),filter_==3,0)) { filter_=3; expandedGroupPv_=-1; }
-        if(filter_!=1) {
-            ImGui::SameLine(0,10.0f*S);
-            const char* grpLbl=Tr(Tx::search_group_toggle);
-            const float grpW=ImGui::CalcTextSize(grpLbl).x+20.0f*S;
-            if(ThemedTabButton(L(grpLbl,"f_grp").c_str(),groupBySong_,{grpW,ImGui::GetFrameHeight()+6.0f})) {
-                groupBySong_=!groupBySong_;
-                expandedGroupPv_=-1;
-            }
-        }
+        if(SubTab(L(Tr(Tx::search_filter_common),"f3").c_str(),filter_==3,btnH,S)) { filter_=3; expandedGroupPv_=-1; }
 
+        const bool showGroupCb=(filter_!=1);
         std::string rightText=status_;
         if(rightText.empty() && cat && cat->ready) rightText=Trf(Tx::search_count,{{"count",std::to_string(galleryItems_.size())}});
-        if(!rightText.empty()) {
-            ImGui::SameLine(0,8.0f*S);
+
+        if(showGroupCb || !rightText.empty()) {
+            ImGui::SameLine(0,overhang+10.0f*S);
             const float availRight=ImGui::GetContentRegionAvail().x;
-            if(availRight>40.0f*S) {
-                const float tw=std::min(ImGui::CalcTextSize(rightText.c_str()).x,availRight);
-                const ImVec2 p=ImGui::GetCursorScreenPos();
-                DrawClipped(ImGui::GetWindowDrawList(),{p.x+availRight-tw,p.y+ImGui::GetStyle().FramePadding.y},tw+2.0f,
-                            U32(statusError_?ImVec4(0.82f,0.22f,0.30f,1.0f):(status_.empty()?SearchSecondaryTextColor():pal.groupLabel)),rightText);
-                ImGui::Dummy({availRight,ImGui::GetFrameHeight()});
+            const char* grpLabel=Tr(Tx::search_group_toggle);
+            const float cbH=ImGui::GetFrameHeight();
+            const float cbW=showGroupCb?(cbH+ImGui::GetStyle().ItemInnerSpacing.x+ImGui::CalcTextSize(grpLabel).x):0.0f;
+            const float textW=!rightText.empty()?ImGui::CalcTextSize(rightText.c_str()).x:0.0f;
+            const float gapCbText=(showGroupCb && !rightText.empty())?12.0f*S:0.0f;
+            const float totalW=cbW+gapCbText+textW;
+
+            if(availRight>totalW) {
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX()+(availRight-totalW));
+            }
+            if(showGroupCb && availRight>=cbW) {
+                ImGui::SetCursorPosY(rowY+(btnH-cbH)*0.5f);
+                if(ImGui::Checkbox(L(grpLabel,"f_grp").c_str(),&groupBySong_)) {
+                    expandedGroupPv_=-1;
+                }
+            }
+            if(!rightText.empty()) {
+                if(showGroupCb && availRight>=cbW) ImGui::SameLine(0,gapCbText);
+                const float remW=ImGui::GetContentRegionAvail().x;
+                if(remW>32.0f*S) {
+                    const float tw=std::min(textW,remW);
+                    ImGui::SetCursorPosY(rowY+(btnH-cbH)*0.5f);
+                    const ImVec2 p=ImGui::GetCursorScreenPos();
+                    DrawClipped(ImGui::GetWindowDrawList(),{p.x+remW-tw,p.y+(cbH-lineH)*0.5f},tw+2.0f,
+                                U32(statusError_?ImVec4(0.82f,0.22f,0.30f,1.0f):(status_.empty()?SearchSecondaryTextColor():pal.groupLabel)),rightText);
+                    ImGui::Dummy({remW,cbH});
+                }
             }
         }
     }
@@ -1398,7 +1726,7 @@ void Panel::DrawGalleryPane(const StageCatalog* cat,float width,bool focused) {
     if(!wholeSongMode_ && sources.size()>1 && sourceStageSel_>=0) {
         activeTarget=EffectiveTargetForSource(cat,sourceStageSel_);
     } else if(sourcePv_>0) {
-        const auto resolved=ResolveTarget(settings,sourcePv_,bindToSlot_?activeSlot_.slot:SlotRef{});
+        const auto resolved=ResolveTarget(settings,sourcePv_);
         if(!resolved.stage.empty()) if(const auto* st=cat->FindStageByName(resolved.stage)) activeTarget=st->index;
     }
 
@@ -1531,7 +1859,10 @@ void Panel::DrawGalleryPane(const StageCatalog* cat,float width,bool focused) {
         RefreshResults(cat);
     }
     if(toggleStar>=0) ToggleFavorite(cat,toggleStar);
-    if(applyClicked>=0) Apply(cat,applyClicked);
+    if(applyClicked>=0) {
+        Apply(cat,applyClicked);
+        ImGui::ClearActiveID();
+    }
 }
 
 void Panel::DrawConfiguredTab(const StageCatalog* cat) {
@@ -1548,22 +1879,24 @@ void Panel::DrawConfiguredTab(const StageCatalog* cat) {
         return;
     }
     struct ConfiguredRow {
-        int32_t pvId=0;     // <=0 表示全局槽位（perSharedSlot）
-        SlotRef slot;       // kind==None 表示单曲通用（perPv）
-        PvOverride ov;
-        std::string source; // 非空表示逐个映射（源舞台名）
+        int32_t pvId=0;          // <=0 表示全局槽位（G1..G5）
+        StageSlotRef slot{};
+        StageSlotData data;
+        bool isActive=false;
     };
     std::vector<ConfiguredRow> rows;
-    for(const auto& [idx,o]:settings.perSharedSlot) rows.push_back({0,SlotRef{SlotKind::Shared,idx},o,{}});
-    for(const auto& [pv,o]:settings.perPv) rows.push_back({pv,SlotRef{},o,{}});
-    for(const auto& [k,o]:settings.perPvSlot) rows.push_back({k.pvId,k.slot,o,{}});
-    for(const auto& [k,dst]:settings.perSource) rows.push_back({k.pvId,SlotRef{},PvOverride{dst,std::nullopt},k.source});
-    std::sort(rows.begin(),rows.end(),[](const ConfiguredRow& a,const ConfiguredRow& b){
-        if(a.pvId!=b.pvId) return a.pvId<b.pvId;
-        if(a.source.empty()!=b.source.empty()) return a.source.empty();
-        if(a.source!=b.source) return a.source<b.source;
-        return a.slot<b.slot;
-    });
+    for(size_t g=0;g<settings.globalSlots.size();++g) {
+        if(!settings.globalSlots[g].IsEmpty())
+            rows.push_back({0,StageSlotRef{StageSlotKind::Global,static_cast<int>(g)},settings.globalSlots[g],false});
+    }
+    for(const auto& [pv,cfg]:settings.songSlots) {
+        for(size_t i=0;i<cfg.slots.size();++i) {
+            if(!cfg.slots[i].IsEmpty()) {
+                const StageSlotRef ref{StageSlotKind::Song,static_cast<int>(i)};
+                rows.push_back({pv,ref,cfg.slots[i],cfg.active==ref});
+            }
+        }
+    }
 
     const auto& pal=Palette();
     const ImU32 rowBgEven=ImGui::GetColorU32(ImGuiCol_TableRowBg);
@@ -1584,7 +1917,7 @@ void Panel::DrawConfiguredTab(const StageCatalog* cat) {
         const float b1=ImGui::CalcTextSize(lLocate).x+28.0f,b2=ImGui::CalcTextSize(lRemove).x+28.0f;
         const float btnH=ImGui::GetFrameHeight();
         const float textW=width-(r.pvId>0?b1+6.0f:0.0f)-b2-30.0f;
-        const bool isCurrent=(r.pvId>0 && r.pvId==sourcePv_ && ((!r.slot.IsValid() && !bindToSlot_) || (r.slot.IsValid() && bindToSlot_ && r.slot==activeSlot_.slot)));
+        const bool isCurrent=(r.pvId>0 && r.pvId==sourcePv_ && CurrentSlot()==r.slot);
         if(isCurrent) {
             dl->AddRectFilled(min,{min.x+width,min.y+rowH},pal.songSelectedRow);
         } else {
@@ -1592,22 +1925,23 @@ void Panel::DrawConfiguredTab(const StageCatalog* cat) {
             if((bg>>IM_COL32_A_SHIFT)&0xFF) dl->AddRectFilled(min,{min.x+width,min.y+rowH},bg);
         }
         const auto* cs=(cat && r.pvId>0)?cat->FindSong(r.pvId):nullptr;
-        std::string slotTag="["+SlotLabel(r.slot)+"]";
-        if(!r.source.empty()) {
-            const auto* src=cat?cat->FindStageByName(r.source):nullptr;
-            slotTag="["+Trf(Tx::configured_source_row,{{"source",src?StageTitle(cat,*src):r.source}})+"]";
-        }
+        std::string slotTag="["+StageSlotDisplayName(r.slot,r.data.name)+"]";
+        if(r.isActive) slotTag+=" ["+std::string(Tr(Tx::slot_active_tag))+"]";
         std::string title;
         if(r.pvId>0) title="PV"+Pad3(r.pvId)+(cs && !cs->name.empty()?"  "+SongTitle(*cs):std::string())+"  "+slotTag;
         else title=slotTag;
         DrawClipped(dl,{min.x+10.0f,min.y+6.0f},textW,U32(pal.songTitleText),title,true);
         std::string detail;
-        if(IsKeepOriginal(r.ov.stage)) detail=Tr(Tx::configured_keep);
-        else {
-            const auto* st=cat?cat->FindStageByName(r.ov.stage):nullptr;
-            detail="→ "+(st?StageTitle(cat,*st)+"  ·  "+st->name:r.ov.stage)+"  ·  "
-                +(r.source.empty()?Tr(r.ov.scope.value_or(settings.scope)==SwapScope::Main?Tx::mode_main:Tx::mode_all):Tr(Tx::mode_per_source));
+        if(!r.data.stage.empty() && !IsKeepOriginal(r.data.stage)) {
+            const auto* st=cat?cat->FindStageByName(r.data.stage):nullptr;
+            detail="→ "+(st?StageTitle(cat,*st)+"  ·  "+st->name:r.data.stage)+"  ·  "
+                +Tr(r.data.scope.value_or(settings.scope)==SwapScope::Main?Tx::mode_main:Tx::mode_all);
         }
+        if(!r.data.perSource.empty()) {
+            std::string ps=std::string(Tr(Tx::mode_per_source))+" ("+std::to_string(r.data.perSource.size())+")";
+            detail=detail.empty()?("→ "+ps):(detail+"  +  "+ps);
+        }
+        if(detail.empty()) detail=Tr(Tx::configured_keep);
         DrawClipped(dl,{min.x+10.0f,min.y+8.0f+lineH},textW,U32(pal.songMetaText),detail);
         if(r.pvId>0) {
             ImGui::SetCursorScreenPos({min.x+width-b1-b2-14.0f,min.y+(rowH-btnH)*0.5f});
@@ -1627,27 +1961,25 @@ void Panel::DrawConfiguredTab(const StageCatalog* cat) {
     if(locateIdx>=0) {
         const auto& r=rows[locateIdx];
         follow_=false;
-        perSourceMode_=!r.source.empty();
-        if(perSourceMode_ && cat) if(const auto* src=cat->FindStageByName(r.source)) sourceStageSel_=src->index;
         SetSourceSong(r.pvId);
-        if(r.slot.IsValid() && activeSlot_.valid && activeSlot_.slot==r.slot) {
-            bindToSlot_=true;
-            SyncSelectionForTarget();
-        } else if(!r.slot.IsValid()) {
-            bindToSlot_=false;
-            SyncSelectionForTarget();
-        }
+        SwitchSlot(r.slot);
         tab_=0;
     }
     if(removeIdx>=0) {
         const auto& r=rows[removeIdx];
-        if(!r.source.empty()) settings.perSource.erase(PvStageKey{r.pvId,r.source});
-        else if(r.pvId<=0 && r.slot.kind==SlotKind::Shared) settings.perSharedSlot.erase(r.slot.index);
-        else if(r.slot.IsValid()) settings.perPvSlot.erase(PvSlotKey{r.pvId,r.slot});
-        else settings.perPv.erase(r.pvId);
-        const bool ok=Save();
-        SetStatus(Tr(ok?Tx::action_restored:Tx::action_save_failed),!ok);
-        if(r.pvId==sourcePv_) SyncSelectionForTarget();
+        if(r.slot.kind==StageSlotKind::Global) {
+            ClearSlot(r.slot);
+        } else if(r.pvId>0 && r.slot.kind==StageSlotKind::Song) {
+            const auto it=settings.songSlots.find(r.pvId);
+            if(it!=settings.songSlots.end() && r.slot.index>=0 && static_cast<size_t>(r.slot.index)<it->second.slots.size()) {
+                it->second.slots[static_cast<size_t>(r.slot.index)].stage.clear();
+                it->second.slots[static_cast<size_t>(r.slot.index)].scope.reset();
+                it->second.slots[static_cast<size_t>(r.slot.index)].perSource.clear();
+                const bool ok=Save();
+                SetStatus(Tr(ok?Tx::action_restored:Tx::action_save_failed),!ok);
+                if(r.pvId==sourcePv_) SyncSelectionForTarget();
+            }
+        }
     }
 }
 
@@ -1733,13 +2065,13 @@ void Panel::DrawOptionsTab() {
     DrawSearchGroupLabel(Tr(Tx::options_theme));
     ImGui::NewLine();
     const bool pearl=CurrentUiTheme()==UiTheme::Pearl;
-    const float thOverhang=ThemedTabOverhang(ImGui::GetFrameHeight()+6.0f);
-    if(thOverhang>0) ImGui::SetCursorPosX(ImGui::GetCursorPosX()+thOverhang);
-    if(Segment(L(Tr(Tx::options_theme_pearl),"th0").c_str(),pearl,100.0f*std::max(uiScaleEffective,0.65f)) && !pearl) {
+    const float optS=std::max(uiScaleEffective,0.65f);
+    const float optBtnH=ImGui::GetFrameHeight()+4.0f*optS;
+    if(RectBtn(L(Tr(Tx::options_theme_pearl),"th0").c_str(),pearl,100.0f*optS,optBtnH,optS) && !pearl) {
         SetUiTheme(UiTheme::Pearl); settings.uiTheme="pearl"; styleDirty=true; changed=true;
     }
-    ImGui::SameLine(0,4.0f*std::max(uiScaleEffective,0.65f));
-    if(Segment(L(Tr(Tx::options_theme_classic),"th1").c_str(),!pearl,100.0f*std::max(uiScaleEffective,0.65f)) && pearl) {
+    ImGui::SameLine(0,6.0f*optS);
+    if(RectBtn(L(Tr(Tx::options_theme_classic),"th1").c_str(),!pearl,100.0f*optS,optBtnH,optS) && pearl) {
         SetUiTheme(UiTheme::Classic); settings.uiTheme="classic"; styleDirty=true; changed=true;
     }
     ImGui::Spacing();

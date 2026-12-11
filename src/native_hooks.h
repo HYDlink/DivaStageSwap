@@ -30,11 +30,6 @@ struct LastSwap {
     uint64_t sequence=0;
 };
 
-struct ActiveSlotInfo {
-    SlotRef slot;
-    bool fromDems=false;
-    bool valid=false;
-};
 
 // 播中热切（二期 M3）：只能切到进入 PV 时已提交 TaskStage 预加载的舞台
 // （TaskStage 已加载后再收到新舞台列表会整体卸载，见 docs/RE_PC103_STAGE.md 第 7 节）。
@@ -101,8 +96,6 @@ void InstallHooks();
 void TickRuntime();
 RuntimeStatus GetRuntimeStatus();
 LastSwap GetLastSwap();
-// 读取当前活跃服装槽位：优先通过 DivaExtraModuleSets.dll，未安装/关闭时回退游戏原生存档槽位。
-ActiveSlotInfo ReadActiveSlot();
 // 解析 Steam 云存档路径（%APPDATA%\SEGA\Project DIVA MEGA39's\Steam\<SteamID64>\DivaStageSwap.dat；游戏只云同步 *.dat），尚未就绪返回空。
 fs::path ResolveCloudSavePath();
 // 加载合并后的最新设置（必要时自动迁移旧 settings.ini 映射到云存档）。
@@ -111,5 +104,12 @@ SwapSettings LoadCurrentSettings();
 bool SaveCurrentSettings(const SwapSettings& settings);
 // 面板打开时为 true：输入 Hook 把玩家 0 的输入替换为空输入，避免游戏菜单同时响应。
 void SetInputCapture(bool capture);
+// ---- PS4 Future Tone UI（ps4.dll / PVselPS4）运行期检测与实例访问 ----
+// 动态读取 base + 0x14AB9E3（不在 Init 缓存，兼容任意 Mod 加载顺序）。
+bool IsFutureToneMode();
+// 返回最近 250ms 内仍在运行控制帧且未销毁的 PVselPS4 实例指针，否则返回 0。
+uintptr_t ActivePvSelPs4();
+bool IsPs4PlaylistMode();
+bool IsPs4SurvivalMode();
 
 }

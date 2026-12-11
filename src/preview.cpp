@@ -193,6 +193,7 @@ std::shared_ptr<diva::stageswap::StageCatalog> BuildCatalog(const std::vector<st
 
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
     namespace ss=diva::stageswap;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     int argc=0;
     auto* argv=CommandLineToArgvW(GetCommandLineW(),&argc);
@@ -202,15 +203,16 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
     std::filesystem::path output=std::filesystem::current_path()/"artifacts/preview.png";
     std::filesystem::path game,bridge,stageNames,reference,aliases;
     std::vector<std::filesystem::path> fieldFiles;
-    bool smoke=false,confirm=false;
+    bool smoke=false,confirm=false,focusGallery=false;
     int tab=0,width=1920,height=1080;
     int32_t pv=45;
-    std::string language,theme,select,search,favorites,perSource,hot,studioMode;
+    std::string language,theme,select,search,favorites,perSource,hot,studioMode,previewSlot;
     for(int i=1;i<argc;++i) {
         std::wstring arg=argv[i];
         auto next=[&]{ return std::wstring(argv[++i]); };
         if(arg==L"--smoke") smoke=true;
         else if(arg==L"--confirm") confirm=true;
+        else if(arg==L"--focus") focusGallery=true;
         else if(i+1<argc) {
             if(arg==L"--home") home=next();
             else if(arg==L"--output") output=next();
@@ -229,6 +231,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
             else if(arg==L"--favorites") favorites=diva::Utf8(next());   // 逗号分隔舞台名
             else if(arg==L"--per-source") perSource=diva::Utf8(next()); // 源舞台名：进入逐个映射模式
             else if(arg==L"--hot") hot=diva::Utf8(next());
+            else if(arg==L"--slot") previewSlot=diva::Utf8(next());
             else if(arg==L"--studio") studioMode=diva::Utf8(next());      // running | finished | waiting：模拟摄影棚进度条              // 模拟 PV 播中：已预加载舞台，逗号分隔（第一个为原曲）
             else if(arg==L"--size") { const auto s=next(); swscanf_s(s.c_str(),L"%dx%d",&width,&height); }
         }
@@ -274,10 +277,28 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
     host.Init(home,game.empty()?home:game);
     host.view.home=home;
     host.view.game=game.empty()?home:game;
-    // 预览不写真实设置文件：保存只改内存。
-    host.view.settings.perPv[45]=ss::PvOverride{"STGNS001",ss::SwapScope::All};
-    host.view.settings.perPv[1]=ss::PvOverride{"STGD2NS050",ss::SwapScope::Main};
-    host.view.settings.perPv[201]=ss::PvOverride{"none",std::nullopt};
+    // 预览不写真实设置文件：保存只改内存；预置独立舞台槽位样本。
+    {
+        ss::StageSlotData g1; g1.name="夜场"; g1.stage="STGD2NS050"; g1.scope=ss::SwapScope::All;
+        host.view.settings.globalSlots.push_back(g1);
+        ss::SongSlotConfig c45; c45.active={ss::StageSlotKind::Song,0};
+        ss::StageSlotData s45; s45.stage="STGNS001"; s45.scope=ss::SwapScope::All;
+        c45.slots.push_back(s45);
+        host.view.settings.songSlots[45]=c45;
+        ss::SongSlotConfig c1; c1.active={ss::StageSlotKind::Song,0};
+        ss::StageSlotData s1; s1.stage="STGD2NS050"; s1.scope=ss::SwapScope::Main;
+        c1.slots.push_back(s1);
+        host.view.settings.songSlots[1]=c1;
+        ss::SongSlotConfig cDemo; cDemo.active={ss::StageSlotKind::Song,0};
+        ss::StageSlotData sDemoA; sDemoA.name="星夜"; sDemoA.stage="STGPV006S02"; sDemoA.scope=ss::SwapScope::All;
+        ss::StageSlotData sDemoB; sDemoB.stage="STGNS001"; sDemoB.scope=ss::SwapScope::All;
+        cDemo.slots.push_back(sDemoA);
+        cDemo.slots.push_back(sDemoB);
+        if(previewSlot=="orig") cDemo.active={ss::StageSlotKind::Orig,0};
+        else if(previewSlot=="2") cDemo.active={ss::StageSlotKind::Song,1};
+        else if(previewSlot=="g1") cDemo.active={ss::StageSlotKind::Global,0};
+        host.view.settings.songSlots[pv]=cDemo;
+    }
     std::atomic<int> loading{0};
     host.view.saveSettings=[](const ss::SwapSettings&){ return true; };
     for(size_t a=0;a<favorites.size();) {
@@ -327,6 +348,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
     if(const auto parsedTheme=diva::ParseUiTheme(theme)) { diva::SetUiTheme(*parsedTheme); host.view.styleDirty=true; }
     host.view.open=(tab>=0 && !confirm) || !hot.empty();
     if(!perSource.empty()) if(const auto* st=catalog->FindStageByName(perSource)) host.view.PreviewPerSource(st->index);
+    if(focusGallery) host.view.PreviewFocusGallery(true);
     host.view.PreviewTab(std::max(tab,0));
     if(!search.empty()) host.view.PreviewSearch(search);
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(DivaStageSwap VERSION 0.2.0 LANGUAGES C CXX)
+project(DivaStageSwap VERSION 0.2.2 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -104,6 +104,10 @@ add_test(NAME 舞台目录检索与设置写回 COMMAND CatalogTests)
 
 add_executable(DllCheck tests/dll_check.cpp)
 add_test(NAME DML导出检查 COMMAND DllCheck "$<TARGET_FILE:DivaStageSwap>")
+
+add_executable(HostInputTests tests/host_input_tests.cpp)
+target_link_libraries(HostInputTests PRIVATE stage_swap_ui)
+add_test(NAME 宿主输入状态机与IME回归 COMMAND HostInputTests)
 
 # 离线 Hook 点演练：需要本机已安装的 PC 1.03 游戏本体（只读映射，不执行游戏代码）。
 set(DIVA_GAME_EXE "E:/SteamLibrary/steamapps/common/Hatsune Miku Project DIVA Mega Mix Plus/DivaMegaMix.exe" CACHE FILEPATH "DivaMegaMix.exe 路径")

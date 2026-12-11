@@ -151,7 +151,6 @@ __declspec(dllexport) void Init() {
     v.diagnostic=Log;
     v.readCatalog=[] { return ss::Catalog().Snapshot(); };
     v.readSongSelect=[] { return ss::Catalog().ReadSongSelect(); };
-    v.readActiveSlot=[] { return ss::ReadActiveSlot(); };
     v.readCloudPath=[] { return ss::ResolveCloudSavePath(); };
     v.peekPreview=[](int32_t pv) { auto& h=ss::App(); return h.previewCache.Peek(h.device,pv); };
     v.readLastSwap=[] { return ss::GetLastSwap(); };
@@ -247,10 +246,9 @@ __declspec(dllexport) int StageSwapQuerySlotStage(
     if(!outBuf || bufSize<=1) return 0;
     outBuf[0]='\0';
     if(outIsSlotSpecific) *outIsSlotSpecific=0;
-    ss::SlotRef slot{slotKind==1?ss::SlotKind::Song:ss::SlotKind::Shared,slotIndex};
-    if(!slot.IsValid()) slot=ss::SlotRef{};
+    (void)slotKind; (void)slotIndex;
     const ss::SwapSettings settings=ss::LoadCurrentSettings();
-    const ss::ResolvedTarget target=ss::ResolveTarget(settings,pvId,slot);
+    const ss::ResolvedTarget target=ss::ResolveTarget(settings,pvId);
     if(target.stage.empty()) return 0;
     if(outIsSlotSpecific) *outIsSlotSpecific=target.fromSlot?1:0;
 
@@ -274,5 +272,10 @@ __declspec(dllexport) int StageSwapQuerySlotStage(
     std::memcpy(outBuf,display.data(),n);
     outBuf[n]='\0';
     return 1;
+}
+
+// 供同进程 Mod（如 DivaExtraModuleSets）查询舞台切换面板是否处于打开状态，用于自动隐藏冲突的 HUD 角标。
+__declspec(dllexport) int StageSwapIsPanelOpen() {
+    return ss::App().view.open?1:0;
 }
 }

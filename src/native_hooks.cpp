@@ -66,6 +66,8 @@ using UpdateCameraFn=void(__fastcall*)(uintptr_t a1,float a2,float a3);
 using CalcCameraMatrixFn=void(__fastcall*)();
 using RobCharaSetDispFn=void(__fastcall*)(uintptr_t robChara,uint8_t visible);
 using Auth3dLightCtrlFn=void(__fastcall*)(uintptr_t light);
+using PvSelPs4BoolFn=bool(__fastcall*)(uintptr_t sel);
+using BoolNoArgFn=bool(__fastcall*)();
 
 
 // 目标舞台自带的常驻场景/灯光 Auth3D（解决地板/天空/主光源缺失）；每个携带目标一项。
@@ -209,6 +211,15 @@ struct State {
     std::function<std::vector<std::string>()> studioProvider;
     std::function<StudioCapture(const std::string&)> studioStatus;
 
+    // PS4 Future Tone UI（PVselPS4）实例捕获与状态诊断
+    PvSelPs4BoolFn originalPvSelPs4Ctrl=nullptr;
+    PvSelPs4BoolFn originalPvSelPs4Dest=nullptr;
+    BoolNoArgFn ps4IsPlaylist=nullptr;
+    BoolNoArgFn ps4IsSurvival=nullptr;
+    std::atomic<uintptr_t> activePvSelPs4{0};
+    std::atomic<uint64_t> lastPvSelPs4Tick{0};
+    bool pvSelPs4Hooked=false;
+
     std::atomic<bool> inputCapture{false};
     std::mutex lastMutex;
     LastSwap last;
@@ -224,6 +235,139 @@ void Log(const std::string& text) {
 }
 
 template<class T> T At(uintptr_t address) { return *reinterpret_cast<T*>(address); }
+
+template<class T> bool ReadMemSafe(uintptr_t address,T& out) {
+    if(!address) return false;
+    SIZE_T got=0;
+    return ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<const void*>(address),&out,sizeof(T),&got) && got==sizeof(T);
+}
+
+bool CallBoolSafe(BoolNoArgFn fn) {
+    if(!fn) return false;
+    __try { return fn(); }
+    __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+bool IsFutureToneModeImpl(uintptr_t base) {
+    uint8_t flag=0;
+    return base && ReadMemSafe(base+nl::rva::kFutureToneMode,flag) && flag!=0;
+}
+
+// FT UI 运行期诊断：仅当关键状态字段变化时输出单行中文日志，用于一次性实机核对 +0x68/+0x6C/sort_indices/ModeInfo。
+struct FtSelTraceKey {
+    bool valid=false;
+    int32_t mode=0,subCur=0,subNext=0,subProc=0;
+    int32_t s68=0,s6C=0,opt78=0,pv=0,altPv=0;
+    int32_t sortMode=0,allIdx=0,sortDir=0,diff=0,ed=0;
+    int32_t sortIdx[4]{};
+    intptr_t curIdxOff=-1;
+    bool playlist=false,survival=false;
+    bool operator==(const FtSelTraceKey& o) const {
+        return valid==o.valid && mode==o.mode && subCur==o.subCur && subNext==o.subNext && subProc==o.subProc
+            && s68==o.s68 && s6C==o.s6C && opt78==o.opt78 && pv==o.pv && altPv==o.altPv
+            && sortMode==o.sortMode && allIdx==o.allIdx && sortDir==o.sortDir && diff==o.diff && ed==o.ed
+            && curIdxOff==o.curIdxOff && playlist==o.playlist && survival==o.survival
+            && std::memcmp(sortIdx,o.sortIdx,sizeof(sortIdx))==0;
+    }
+};
+
+void LogFtUiSelIfChanged(uintptr_t base,uintptr_t sel) {
+    if(!IsFutureToneModeImpl(base) || !sel) return;
+    static FtSelTraceKey last{};
+    static int loggedCount=0;
+    if(loggedCount>=200) return;
+    FtSelTraceKey k;
+    k.valid=true;
+    ReadMemSafe(base+nl::rva::kModeInfo+nl::mode_info::kCurrent,k.mode);
+    ReadMemSafe(base+nl::rva::kModeInfo+nl::mode_info::kSubCurrent,k.subCur);
+    ReadMemSafe(base+nl::rva::kModeInfo+nl::mode_info::kSubNext,k.subNext);
+    ReadMemSafe(base+nl::rva::kModeInfo+nl::mode_info::kSubProc,k.subProc);
+    ReadMemSafe(sel+nl::pv_sel_ps4::kConfirmState,k.s68);
+    ReadMemSafe(sel+nl::pv_sel_ps4::kState,k.s6C);
+    ReadMemSafe(sel+nl::pv_sel_ps4::kConfirmOption,k.opt78);
+    ReadMemSafe(sel+nl::pv_sel_ps4::kPvId,k.pv);
+    ReadMemSafe(sel+nl::pv_sel_ps4::kAltPvId,k.altPv);
+    ReadMemSafe(sel+nl::pv_sel_ps4::kSortMode,k.sortMode);
+    ReadMemSafe(sel+nl::pv_sel_ps4::kAllSortIndex,k.allIdx);
+    uintptr_t curPtr=0;
+    if(ReadMemSafe(sel+nl::pv_sel_ps4::kCurSortIndex,curPtr) && curPtr>=sel && curPtr-sel<0x100000)
+        k.curIdxOff=static_cast<intptr_t>(curPtr-sel);
+    ReadMemSafe(sel+nl::pv_sel_ps4::kSortIndices,k.sortIdx);
+    ReadMemSafe(sel+nl::pv_sel_ps4::kSortChangeDir,k.sortDir);
+    ReadMemSafe(sel+nl::pv_sel_ps4::kDifficulty,k.diff);
+    ReadMemSafe(sel+nl::pv_sel_ps4::kEdition,k.ed);
+    k.playlist=CallBoolSafe(S().ps4IsPlaylist);
+    k.survival=CallBoolSafe(S().ps4IsSurvival);
+    if(k==last) return;
+    last=k;
+    ++loggedCount;
+    char buf[384]{};
+    std::snprintf(buf,sizeof(buf),
+        "[FT UI] 选曲跳变 mode=%d sub=%d/%d(proc=%d) s68=%d s6C=%d opt78=%d pv=%d altPv=%d sortMode=%d curIdxOff=0x%llX allIdx=%d sortIdx=[%d,%d,%d,%d] sortDir=%d diff=%d ed=%d playlist=%d survival=%d",
+        k.mode,k.subCur,k.subNext,k.subProc,k.s68,k.s6C,k.opt78,k.pv,k.altPv,k.sortMode,
+        static_cast<unsigned long long>(k.curIdxOff>=0?k.curIdxOff:0),k.allIdx,
+        k.sortIdx[0],k.sortIdx[1],k.sortIdx[2],k.sortIdx[3],k.sortDir,k.diff,k.ed,
+        k.playlist?1:0,k.survival?1:0);
+    Log(buf);
+}
+
+void LogFtUiOuterIfChanged(uintptr_t base) {
+    if(!IsFutureToneModeImpl(base)) return;
+    struct OuterKey {
+        bool valid=false;
+        int32_t mode=0,modeProc=0,subCur=0,subNext=0,subProc=0;
+        bool hasCust=false,hasPs4=false,playlist=false,survival=false;
+        bool operator==(const OuterKey& o) const {
+            return valid==o.valid && mode==o.mode && modeProc==o.modeProc && subCur==o.subCur
+                && subNext==o.subNext && subProc==o.subProc && hasCust==o.hasCust && hasPs4==o.hasPs4
+                && playlist==o.playlist && survival==o.survival;
+        }
+    };
+    static OuterKey last{};
+    static int loggedCount=0;
+    if(loggedCount>=120) return;
+    OuterKey k;
+    k.valid=true;
+    ReadMemSafe(base+nl::rva::kModeInfo+nl::mode_info::kCurrent,k.mode);
+    ReadMemSafe(base+nl::rva::kModeInfo+nl::mode_info::kProc,k.modeProc);
+    ReadMemSafe(base+nl::rva::kModeInfo+nl::mode_info::kSubCurrent,k.subCur);
+    ReadMemSafe(base+nl::rva::kModeInfo+nl::mode_info::kSubNext,k.subNext);
+    ReadMemSafe(base+nl::rva::kModeInfo+nl::mode_info::kSubProc,k.subProc);
+    uintptr_t custCtrl=0;
+    k.hasCust=ReadMemSafe(base+nl::rva::kCustomizeTask+nl::customize_task::kController,custCtrl) && custCtrl!=0;
+    const uint64_t tick=S().lastPvSelPs4Tick.load(std::memory_order_acquire);
+    k.hasPs4=S().activePvSelPs4.load(std::memory_order_acquire)!=0 && tick!=0 && (GetTickCount64()-tick<=250);
+    k.playlist=CallBoolSafe(S().ps4IsPlaylist);
+    k.survival=CallBoolSafe(S().ps4IsSurvival);
+    if(k==last) return;
+    last=k;
+    ++loggedCount;
+    char buf[256]{};
+    std::snprintf(buf,sizeof(buf),
+        "[FT UI] 外层跳变 mode=%d(proc=%d) sub=%d/%d(proc=%d) cust=%d ps4Sel=%d playlist=%d survival=%d",
+        k.mode,k.modeProc,k.subCur,k.subNext,k.subProc,k.hasCust?1:0,k.hasPs4?1:0,k.playlist?1:0,k.survival?1:0);
+    Log(buf);
+}
+
+bool __fastcall HookPvSelPs4Ctrl(uintptr_t sel) {
+    auto& st=S();
+    const bool res=st.originalPvSelPs4Ctrl(sel);
+    if(sel) {
+        st.activePvSelPs4.store(sel,std::memory_order_release);
+        st.lastPvSelPs4Tick.store(GetTickCount64(),std::memory_order_release);
+        LogFtUiSelIfChanged(st.base,sel);
+    }
+    return res;
+}
+
+bool __fastcall HookPvSelPs4Dest(uintptr_t sel) {
+    auto& st=S();
+    uintptr_t expected=sel;
+    if(st.activePvSelPs4.compare_exchange_strong(expected,0,std::memory_order_acq_rel)) {
+        st.lastPvSelPs4Tick.store(0,std::memory_order_release);
+    }
+    return st.originalPvSelPs4Dest(sel);
+}
 
 // 在 SEH 保护下读取游戏内 MSVC SSO std::string（32 字节布局）。
 bool ReadGameStringSafe(uintptr_t addr,char* outBuf,size_t outCap) {
@@ -698,8 +842,7 @@ void PrepareSwapImpl(RawVecI32* indices) {
         std::lock_guard lock(st.hotMutex);
         st.hotRequest=-2;
     }
-    const ActiveSlotInfo activeSlot=ReadActiveSlot();
-    const ResolvedTarget resolved=ResolveTarget(st.settings,pvId,activeSlot.slot);
+    const ResolvedTarget resolved=ResolveTarget(st.settings,pvId);
     const std::string& targetName=resolved.stage;
     int32_t target=-1;
     if(!targetName.empty()) {
@@ -821,7 +964,7 @@ void PrepareSwapImpl(RawVecI32* indices) {
     if(plan.poolStages.size()<poolRequest.size()) extra+="（受 TaskStage 槽位上限，候选未全部加入）";
     std::string sourceTag=resolved.fromSong?"(单曲设置)":"(全局)";
     if(resolved.fromSlot && resolved.matchedSlot.IsValid()) {
-        sourceTag=(resolved.fromSong?"(单曲+槽位:":"(全局槽位:")+FormatSlotKey(resolved.matchedSlot)+")";
+        sourceTag=(resolved.fromSong?"(本曲槽位:":"(全局槽位:")+FormatStageSlotRef(resolved.matchedSlot)+")";
     }
     Log("PV"+std::to_string(pvId)+" 舞台替换：目标="+std::to_string(target)+"("+(target>=0?targetName:std::string("无整首目标"))+")"
         +" 替换field="+std::to_string(replacedCount)+"/"+std::to_string(fieldCount)
@@ -1335,8 +1478,34 @@ void InstallHooks() {
     st.status.hooksInstalled=true;
     st.status.inputHookInstalled=inputOk;
     st.status.diagnostic="原生 Hook 已安装。";
+
+    // 可选挂接 PS4 Future Tone UI（PVselPS4）选曲控制/销毁帧，独立事务不影响主舞台替换 Hook。
+    st.ps4IsPlaylist=reinterpret_cast<BoolNoArgFn>(b+nl::rva::kPvSelPs4IsPlaylist);
+    st.ps4IsSurvival=reinterpret_cast<BoolNoArgFn>(b+nl::rva::kPvSelPs4IsSurvival);
+    const bool ps4SitesOk=
+        CheckSite("PVselPS4Ctrl",b+nl::rva::kPvSelPs4Ctrl,{0x48,0x8B,0xC4,0x48,0x89,0x58,0x10,0x48,0x89,0x70,0x18})
+        && CheckSite("PVselPS4Dest",b+nl::rva::kPvSelPs4Dest,{0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57});
+    if(ps4SitesOk) {
+        st.originalPvSelPs4Ctrl=reinterpret_cast<PvSelPs4BoolFn>(b+nl::rva::kPvSelPs4Ctrl);
+        st.originalPvSelPs4Dest=reinterpret_cast<PvSelPs4BoolFn>(b+nl::rva::kPvSelPs4Dest);
+        DetourTransactionBegin();
+        DetourUpdateThread(GetCurrentThread());
+        LONG r=DetourAttach(reinterpret_cast<PVOID*>(&st.originalPvSelPs4Ctrl),reinterpret_cast<PVOID>(HookPvSelPs4Ctrl));
+        if(r==NO_ERROR) r=DetourAttach(reinterpret_cast<PVOID*>(&st.originalPvSelPs4Dest),reinterpret_cast<PVOID>(HookPvSelPs4Dest));
+        if(r==NO_ERROR && DetourTransactionCommit()==NO_ERROR) {
+            st.pvSelPs4Hooked=true;
+        } else {
+            if(r!=NO_ERROR) DetourTransactionAbort();
+            st.originalPvSelPs4Ctrl=nullptr;
+            st.originalPvSelPs4Dest=nullptr;
+            Log("PVselPS4Ctrl/Dest Hook 挂接失败，FT UI 选曲跟随不可用（不影响 NSW 原版 UI）。");
+        }
+    }
+    const bool ftActive=IsFutureToneModeImpl(b);
     Log(std::string("构建校验通过，已安装 change_field / task_stage_set_stage_indices / task_stage_close / set_pv_cut / set_glow / DSC后处理与灯光")
-        +(inputOk?" / GetInputState":"")+" Hook。"+(st.hotSwitchSupported?"播中热切可用。":"")+(st.studioSupported?"摄影棚批量渲染可用。":""));
+        +(inputOk?" / GetInputState":"")+(st.pvSelPs4Hooked?" / PVselPS4Ctrl+Dest":"")+" Hook。"
+        +(ftActive?"当前已检测到 PS4 FT UI 模式。":"")
+        +(st.hotSwitchSupported?"播中热切可用。":"")+(st.studioSupported?"摄影棚批量渲染可用。":""));
 }
 
 namespace {
@@ -1421,10 +1590,32 @@ void ProcessHotSwitch() {
 }
 
 void TickRuntime() {
-    auto& s=S().session;
+    auto& st=S();
+    if(st.base) LogFtUiOuterIfChanged(st.base);
+    auto& s=st.session;
     if(s.active && !s.targetAuth.empty()) EnsureTargetAuth3dCreated();
     TickStudio();
     if(!StudioBusy()) ProcessHotSwitch();
+}
+
+bool IsFutureToneMode() {
+    return IsFutureToneModeImpl(S().base);
+}
+
+uintptr_t ActivePvSelPs4() {
+    const auto& st=S();
+    const uintptr_t sel=st.activePvSelPs4.load(std::memory_order_acquire);
+    const uint64_t tick=st.lastPvSelPs4Tick.load(std::memory_order_acquire);
+    if(!sel || !tick || GetTickCount64()-tick>250) return 0;
+    return sel;
+}
+
+bool IsPs4PlaylistMode() {
+    return CallBoolSafe(S().ps4IsPlaylist);
+}
+
+bool IsPs4SurvivalMode() {
+    return CallBoolSafe(S().ps4IsSurvival);
 }
 
 HotSwitchState GetHotSwitchState() {
@@ -1894,32 +2085,6 @@ LastSwap GetLastSwap() {
 
 void SetInputCapture(bool capture) { S().inputCapture.store(capture,std::memory_order_relaxed); }
 
-ActiveSlotInfo ReadActiveSlot() {
-    // 1. 优先探测 DivaExtraModuleSets.dll 导出的当前活跃槽位（支持 A–Z / 1–10）。
-    using DemsGetActiveSlotFn=int(__cdecl*)(int*,int*,int*,int*);
-    if(HMODULE dems=GetModuleHandleW(L"DivaExtraModuleSets.dll")) {
-        if(auto fn=reinterpret_cast<DemsGetActiveSlotFn>(GetProcAddress(dems,"DemsGetActiveSlot"))) {
-            int kind=0,index=0,pvId=0,enabled=0;
-            if(fn(&kind,&index,&pvId,&enabled)==1) {
-                SlotRef slot{kind==1?SlotKind::Song:SlotKind::Shared,index};
-                if(slot.IsValid()) {
-                    return ActiveSlotInfo{slot,enabled!=0,true};
-                }
-            }
-        }
-    }
-    // 2. 回退读取游戏原生存档中的当前套装范围（0..2 共通 A/B/C，3 单曲 1）。
-    const auto& st=S();
-    if(st.base && st.status.buildSupported) {
-        const uintptr_t save=CallGetSaveDataSafe(st.base);
-        int32_t scope=-1;
-        if(save && ReadNativeScopeSafe(save,&scope)) {
-            if(scope>=0 && scope<=2) return ActiveSlotInfo{SlotRef{SlotKind::Shared,scope},false,true};
-            if(scope==3) return ActiveSlotInfo{SlotRef{SlotKind::Song,0},false,true};
-        }
-    }
-    return {};
-}
 
 fs::path ResolveCloudSavePath() {
     std::lock_guard lock(S().settingsMutex);

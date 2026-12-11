@@ -2,8 +2,10 @@
 #include "ui_theme.h"
 #include "native_hooks.h"
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <imgui_impl_win32.h>
 #include <imgui_impl_dx11.h>
+#include <imm.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <cmath>
@@ -65,18 +67,26 @@ Host& App() {
 }
 
 std::string Host::DescribeInputState() const {
+    const bool fg=!window || GetForegroundWindow()==window;
     return "面板="+std::to_string(view.open)
+        +"，旁观="+std::to_string(view.passive)
+        +"，文本="+std::to_string(view.passiveTextInput)
         +"，隔离="+std::to_string(captures.load())
         +"，待释放键="+std::to_string(std::count(swallowed.begin(),swallowed.end(),true))
         +"，待释放鼠标="+std::to_string(std::count(swallowedMouse.begin(),swallowedMouse.end(),true))
-        +"，释放保护="+std::to_string(GetTickCount64()<releaseUntil);
+        +"，IME="+std::to_string(composing)+"/"+std::to_string(imeGuard)
+        +"，释放保护="+std::to_string(GetTickCount64()<releaseUntil)
+        +"，前台="+std::to_string(fg);
 }
 
 void Host::ResetInputState(const char* reason) {
-    const bool hadState=view.open || captures || releaseUntil
+    const bool hadState=view.open || view.passiveTextInput || captures || releaseUntil || composing || imeGuard
         || std::any_of(swallowed.begin(),swallowed.end(),[](bool v){ return v; })
         || std::any_of(swallowedMouse.begin(),swallowedMouse.end(),[](bool v){ return v; });
-    view.open=false;
+    const std::string before=hadState?DescribeInputState():std::string();
+    view.OnWindowDeactivated();
+    composing=false;
+    imeGuard=false;
     releaseUntil=0;
     swallowed.fill(false);
     swallowedMouse.fill(false);
@@ -84,21 +94,43 @@ void Host::ResetInputState(const char* reason) {
     releasedMouse.fill(false);
     captures=false;
     SetInputCapture(false);
+    if(window && GetCapture()==window) ReleaseCapture();
     if(context) {
         ContextScope scope(context);
-        ImGui::GetIO().ClearInputKeys();
+        auto& io=ImGui::GetIO();
+        io.ClearInputKeys();
+        for(int b=0;b<5;++b) io.AddMouseButtonEvent(b,false);
+        io.AddFocusEvent(false);
+        ImGui::ClearActiveID();
+        if(auto* g=ImGui::GetCurrentContext()) g->MovingWindow=nullptr;
     }
-    if(hadState && diagnostic) diagnostic(std::string("输入状态清理：")+reason+"；"+DescribeInputState());
+    if(hadState && diagnostic) diagnostic(std::string("输入状态清理：")+reason+"；清理前["+before+"]");
+}
+
+void Host::FinishComposition(HWND hwnd) {
+    if(!hwnd) return;
+    HIMC ime=ImmGetContext(hwnd);
+    if(!ime) {
+        composing=false;
+        return;
+    }
+    const LONG bytes=ImmGetCompositionStringW(ime,GCS_COMPSTR,nullptr,0);
+    if(bytes>0) ImmNotifyIME(ime,NI_COMPOSITIONSTR,CPS_COMPLETE,0);
+    else composing=false;
+    ImmReleaseContext(hwnd,ime);
+    if(diagnostic) diagnostic("IME 组合结束处理：bytes="+std::to_string(bytes));
 }
 
 void Host::UpdateInputCapture(uint64_t now,bool (*keyDown)(int)) {
     const bool passiveIdle=view.open && view.passive && !view.passiveTextInput;
+    size_t recovered=0;
     if((!view.open || passiveIdle) && now>=releaseUntil) {
         if(!keyDown) keyDown=PhysicalKeyDown;
         for(size_t i=0;i<swallowed.size();++i) {
             if(swallowed[i] && !keyDown(static_cast<int>(i))) {
                 swallowed[i]=false;
                 releasedKeys[i]=true;
+                ++recovered;
             }
         }
         const int mouseKeys[]{VK_LBUTTON,VK_RBUTTON,VK_MBUTTON};
@@ -106,15 +138,22 @@ void Host::UpdateInputCapture(uint64_t now,bool (*keyDown)(int)) {
             if(swallowedMouse[i] && !keyDown(mouseKeys[i])) {
                 swallowedMouse[i]=false;
                 releasedMouse[i]=true;
+                ++recovered;
             }
         }
     }
-    // 旁观模式只在输入文字时屏蔽游戏输入。
+    // 旁观模式只在输入框输入时隔离游戏输入。
     const bool capture=(view.open && !passiveIdle) || now<releaseUntil
         || std::any_of(swallowed.begin(),swallowed.end(),[](bool v){ return v; })
         || std::any_of(swallowedMouse.begin(),swallowedMouse.end(),[](bool v){ return v; });
-    captures.store(capture,std::memory_order_relaxed);
+    const bool changed=captures.exchange(capture,std::memory_order_relaxed)!=capture;
     SetInputCapture(capture);
+    if(recovered>0 && diagnostic) {
+        diagnostic("输入释放恢复：recovered="+std::to_string(recovered)+"；"+DescribeInputState());
+    }
+    if(changed && diagnostic) {
+        diagnostic(std::string("输入隔离切换：")+(capture?"开启":"关闭")+"；"+DescribeInputState());
+    }
 }
 
 UiWhiteDecision Host::SyncUiWhite(bool knownLuma) {
@@ -144,6 +183,11 @@ void Host::Init(const fs::path& home,const fs::path& game) {
     if(context) return;
     view.home=home;
     view.game=game;
+    view.isWindowActive=[this](){
+        if(preview) return true;
+        if(!window) return false;
+        return windowActive && GetForegroundWindow()==window && !IsIconic(window);
+    };
     view.ReloadSettings();
     auto* old=ImGui::GetCurrentContext();
     context=ImGui::CreateContext();
@@ -277,18 +321,25 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
         return 0;
     }
 
-    if(message==WM_IME_STARTCOMPOSITION) composing=true;
-    if(message==WM_IME_ENDCOMPOSITION) composing=false;
-    if(message==WM_KILLFOCUS) { composing=false; ResetInputState("窗口失焦"); }
-    if(message==WM_ACTIVATEAPP && !w) { composing=false; ResetInputState("应用失活"); }
-    if(message==WM_ACTIVATE && LOWORD(w)==WA_INACTIVE) { composing=false; ResetInputState("窗口失活"); }
+    if(message==WM_IME_STARTCOMPOSITION) { composing=true; imeGuard=true; }
+    if(message==WM_IME_ENDCOMPOSITION) { composing=false; imeGuard=true; }
+    if(message==WM_SETFOCUS || (message==WM_ACTIVATEAPP && w) || (message==WM_ACTIVATE && LOWORD(w)!=WA_INACTIVE)) {
+        windowActive=true;
+    }
+    if(message==WM_KILLFOCUS) { windowActive=false; lastDeactivateTick=GetTickCount64(); ResetInputState("窗口失焦"); }
+    if(message==WM_ACTIVATEAPP && !w) { windowActive=false; lastDeactivateTick=GetTickCount64(); ResetInputState("应用失活"); }
+    if(message==WM_ACTIVATE && LOWORD(w)==WA_INACTIVE) { windowActive=false; lastDeactivateTick=GetTickCount64(); ResetInputState("窗口失活"); }
+
+    const bool imeActive=composing || imeGuard;
+    const bool isImeCommitKey=(w==VK_TAB || w==VK_RETURN || w==VK_ESCAPE || w==VK_SPACE
+        || w==VK_UP || w==VK_DOWN || w==VK_LEFT || w==VK_RIGHT);
 
     if(view.open && view.passive) {
         const bool ctrl=(GetKeyState(VK_CONTROL)&0x8000)!=0;
         const bool alt=(GetKeyState(VK_MENU)&0x8000)!=0;
         const bool shift=(GetKeyState(VK_SHIFT)&0x8000)!=0;
-        if(key && down && !(l&(1LL<<30))) {
-            // 旁观态：Tab 切入面板聚焦；Ctrl+E / Ctrl+P 直接应用或还原（焦点仍留给游戏）。
+        const bool text=view.passiveTextInput;
+        if(key && down && !(l&(1LL<<30)) && !imeActive && !text) {
             if(w==VK_TAB && !ctrl && !alt && !shift) {
                 view.Promote();
                 ImGui::GetIO().ClearInputKeys();
@@ -296,25 +347,12 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
                 UpdateInputCapture(GetTickCount64());
                 return 0;
             }
-            if(ctrl && !alt && w=='E') {
-                view.RequestQuickApply(false);
-                swallowed[w&255]=true;
-                return 0;
-            }
-            if(ctrl && !alt && w=='P') {
-                view.RequestQuickRestore(false);
-                swallowed[w&255]=true;
-                return 0;
-            }
-            if(ctrl && !alt && w=='D') {
-                view.RequestToggleFavorite();
-                swallowed[w&255]=true;
-                return 0;
-            }
+            if(ctrl && !alt && w=='E') { view.RequestQuickApply(false); swallowed[w&255]=true; return 0; }
+            if(ctrl && !alt && w=='P') { view.RequestQuickRestore(false); swallowed[w&255]=true; return 0; }
+            if(ctrl && !alt && w=='D') { view.RequestToggleFavorite(); swallowed[w&255]=true; return 0; }
         }
         const bool mouse=(message>=WM_MOUSEFIRST && message<=WM_MOUSELAST) || message==WM_MOUSELEAVE;
         const bool ime=(message>=WM_IME_STARTCOMPOSITION && message<=WM_IME_COMPOSITION) || (message>=WM_IME_SETCONTEXT && message<=WM_IME_KEYUP);
-        const bool text=view.passiveTextInput;
         if(message==WM_SETFOCUS || message==WM_SETCURSOR) {
             ImGui_ImplWin32_WndProcHandler(hwnd,message,w,l);
         } else if(mouse) {
@@ -336,7 +374,16 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
                         mx,my,hitPanel?1:0,view.passiveMouseOver?1:0,io.DisplaySize.x,io.DisplaySize.y,b.x,b.y,b.z,b.w);
                     diagnostic(buf);
                 }
-                if(!IsMouseButtonDownMsg(message) || overPanel || text) {
+                if(text && IsMouseButtonDownMsg(message) && !overPanel) {
+                    if(composing) FinishComposition(hwnd);
+                    composing=false;
+                    imeGuard=false;
+                    view.DemoteToPassive();
+                    ImGui::ClearActiveID();
+                    ImGui::SetWindowFocus(nullptr);
+                    if(window && GetCapture()==window) ReleaseCapture();
+                    UpdateInputCapture(GetTickCount64());
+                } else if(!IsMouseButtonDownMsg(message) || overPanel || text) {
                     ImGui_ImplWin32_WndProcHandler(hwnd,message,w,l);
                 }
                 if(overPanel) {
@@ -353,31 +400,45 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
                 if(message==WM_MBUTTONUP && swallowedMouse[2]) { swallowedMouse[2]=false; return 0; }
             }
         } else if(text && (key || message==WM_CHAR || message==WM_SYSCHAR || ime)) {
-            // 正在输入搜索词：键盘只给面板；Esc 仅退出输入框。
-            // 参照 DivaInGameSearch：在“选择舞台”页且未处于 IME 组词/弹窗时，
-        // 直接在宿主层拦截 ↑/↓/PgUp/PgDn 转给舞台列表，不喂给 ImGui，确保光标始终留在搜索框内、不跳焦点框。
-        if(key && !composing && view.IsStagesTab() && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)
-           && (w==VK_UP || w==VK_DOWN || w==VK_PRIOR || w==VK_NEXT)) {
-            if(down) {
-                const int repeats=std::max(1,static_cast<int>(l&0xFFFF));
-                if(w==VK_UP) view.QueueListMove(-repeats);
-                else if(w==VK_DOWN) view.QueueListMove(repeats);
-                else if(w==VK_PRIOR) view.QueueListMove(-10*repeats);
-                else if(w==VK_NEXT) view.QueueListMove(10*repeats);
-                swallowed[w&255]=true;
-            } else {
-                swallowed[w&255]=false;
+            if(key && !down && w==VK_RETURN && composing) FinishComposition(hwnd);
+            if(key && imeActive && isImeCommitKey) {
+                if(!down && !composing) imeGuard=false;
+                useDefault=true;
+                return 0;
             }
-            return 0;
-        }
-        if(key && down && w!=VK_PROCESSKEY) swallowed[w&255]=true;
+            if(key && !down && !composing) imeGuard=false;
+            if(key && down && !(l&(1LL<<30)) && !imeActive && w==VK_ESCAPE && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)) {
+                view.DemoteToPassive();
+                ImGui::ClearActiveID();
+                ImGui::SetWindowFocus(nullptr);
+                ImGui::GetIO().ClearInputKeys();
+                releaseUntil=GetTickCount64()+80;
+                swallowed[w&255]=true;
+                UpdateInputCapture(GetTickCount64());
+                return 0;
+            }
+            if(key && !imeActive && view.IsStagesTab() && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)
+               && (w==VK_UP || w==VK_DOWN || w==VK_PRIOR || w==VK_NEXT)) {
+                if(down) {
+                    const int repeats=std::max(1,static_cast<int>(l&0xFFFF));
+                    if(w==VK_UP) view.QueueListMove(-repeats);
+                    else if(w==VK_DOWN) view.QueueListMove(repeats);
+                    else if(w==VK_PRIOR) view.QueueListMove(-10*repeats);
+                    else if(w==VK_NEXT) view.QueueListMove(10*repeats);
+                    swallowed[w&255]=true;
+                } else {
+                    swallowed[w&255]=false;
+                }
+                return 0;
+            }
+            if(key && down && w!=VK_PROCESSKEY) swallowed[w&255]=true;
             if(key && !down) swallowed[w&255]=false;
             ImGui_ImplWin32_WndProcHandler(hwnd,message,w,l);
             if(ime) { useDefault=true; return 0; }
             return 0;
         } else if(key && !down && swallowed[w&255]) {
-            // 输入框刚结束时残留的抬键不交给游戏。
             swallowed[w&255]=false;
+            if(!composing) imeGuard=false;
             return 0;
         }
         return previous?CallWindowProcW(previous,hwnd,message,w,l):DefWindowProcW(hwnd,message,w,l);
@@ -390,16 +451,23 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
         if(message==WM_RBUTTONUP) swallowedMouse[1]=releasedMouse[1]=false;
         if(message==WM_MBUTTONUP) swallowedMouse[2]=releasedMouse[2]=false;
         if(key && !down) releasedKeys[w&255]=false;
+        if(key && !down && w==VK_RETURN && composing) FinishComposition(hwnd);
+        if(key && imeActive && isImeCommitKey) {
+            if(!down && !composing) imeGuard=false;
+            useDefault=true;
+            return 0;
+        }
 
         const bool ctrl=(GetKeyState(VK_CONTROL)&0x8000)!=0;
         const bool alt=(GetKeyState(VK_MENU)&0x8000)!=0;
         const bool shift=(GetKeyState(VK_SHIFT)&0x8000)!=0;
-        if(key && down && !(l&(1LL<<30)) && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)) {
+        if(key && down && !(l&(1LL<<30)) && !imeActive && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)) {
             // 聚焦态：Tab 返回游戏（旁观态）；Ctrl+E 应用并自动返回游戏；Ctrl+P 还原并自动返回游戏。
             if(w==VK_TAB && !ctrl && !alt && !shift) {
                 view.DemoteToPassive();
                 releaseUntil=GetTickCount64()+80;
                 swallowed[w&255]=true;
+                ImGui::ClearActiveID();
                 ImGui::GetIO().ClearInputKeys();
                 UpdateInputCapture(GetTickCount64());
                 return 0;
@@ -435,6 +503,7 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
                     releaseUntil=GetTickCount64()+120;
                 }
                 swallowed[w&255]=true;
+                ImGui::ClearActiveID();
                 ImGui::GetIO().ClearInputKeys();
                 UpdateInputCapture(GetTickCount64());
                 return 0;
@@ -442,7 +511,7 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
         }
         // 参照 DivaInGameSearch：在“选择舞台”页且未处于 IME 组词/弹窗时，
         // 直接在宿主层拦截 ↑/↓/PgUp/PgDn 转给舞台列表，不喂给 ImGui，确保光标始终留在搜索框内、不跳焦点框。
-        if(key && !composing && view.IsStagesTab() && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)
+        if(key && !imeActive && view.IsStagesTab() && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)
            && (w==VK_UP || w==VK_DOWN || w==VK_PRIOR || w==VK_NEXT)) {
             if(down) {
                 const int repeats=std::max(1,static_cast<int>(l&0xFFFF));
@@ -464,14 +533,14 @@ LRESULT Host::HandleMessage(HWND hwnd,UINT message,WPARAM w,LPARAM l,bool& useDe
             return 0;
         }
         if(key || message==WM_CHAR || message==WM_SYSCHAR || message==WM_INPUT || (message>=WM_MOUSEFIRST && message<=WM_MOUSELAST)) {
-            if(key && !down) swallowed[w&255]=false;
+            if(key && !down) { swallowed[w&255]=false; if(!composing) imeGuard=false; }
             useDefault=(message==WM_INPUT);
             return 0;
         }
     } else if(message==WM_LBUTTONUP && (swallowedMouse[0] || releasedMouse[0])) { swallowedMouse[0]=releasedMouse[0]=false; return 0; }
     else if(message==WM_RBUTTONUP && (swallowedMouse[1] || releasedMouse[1])) { swallowedMouse[1]=releasedMouse[1]=false; return 0; }
     else if(message==WM_MBUTTONUP && (swallowedMouse[2] || releasedMouse[2])) { swallowedMouse[2]=releasedMouse[2]=false; return 0; }
-    else if(key && !down && (swallowed[w&255] || releasedKeys[w&255])) { swallowed[w&255]=releasedKeys[w&255]=false; return 0; }
+    else if(key && !down && (swallowed[w&255] || releasedKeys[w&255])) { swallowed[w&255]=releasedKeys[w&255]=false; if(!composing) imeGuard=false; return 0; }
     else if(message==WM_CHAR && GetTickCount64()<releaseUntil) return 0;
 
     return previous?CallWindowProcW(previous,hwnd,message,w,l):DefWindowProcW(hwnd,message,w,l);
@@ -491,8 +560,18 @@ void Host::Frame(IDXGISwapChain* chain) {
     }
 
     ContextScope scope(context);
+    const uint64_t nowTick=GetTickCount64();
+    if(!windowActive && window && nowTick>=lastDeactivateTick+250
+       && GetForegroundWindow()==window && !IsIconic(window)) {
+        windowActive=true;
+    }
+    if(!composing && imeGuard) {
+        const bool anyImeKeyDown=PhysicalKeyDown(VK_RETURN) || PhysicalKeyDown(VK_ESCAPE)
+            || PhysicalKeyDown(VK_SPACE) || PhysicalKeyDown(VK_TAB);
+        if(!view.open || (view.passive && !view.passiveTextInput) || !anyImeKeyDown) imeGuard=false;
+    }
     const bool wasOpen=view.open;
-    UpdateInputCapture(GetTickCount64());
+    UpdateInputCapture(nowTick);
 
     const bool drawHud=view.WantsFrame();
     if(!view.open && !drawHud && !preview) return;
@@ -507,6 +586,9 @@ void Host::Frame(IDXGISwapChain* chain) {
     // ui_scale == 0（auto）时走温和非线性曲线（1080p=1.00，2K≈1.25，4K≈1.70）。
     ImGui_ImplWin32_NewFrame();
     auto& io=ImGui::GetIO();
+    if(preview && bufferDesc.Width>0 && bufferDesc.Height>0) {
+        io.DisplaySize={static_cast<float>(bufferDesc.Width),static_cast<float>(bufferDesc.Height)};
+    }
     if(io.DisplaySize.x<=0 || io.DisplaySize.y<=0 || !bufferDesc.Width || !bufferDesc.Height) return;
     float targetScale=1.0f;
     if(std::isfinite(view.settings.uiScale) && view.settings.uiScale>0.0f) {
@@ -552,20 +634,30 @@ void Host::Frame(IDXGISwapChain* chain) {
         RECT cr{};
         if(window) GetClientRect(window,&cr);
         const auto& b=view.hdrBackgroundBounds;
-        char buf[256]{};
-        std::snprintf(buf,sizeof(buf),"界面几何：Display=%.0fx%.0f，BackBuffer=%ux%u，Client=%ldx%ld，Scale=%.2fx%.2f，面板=(%.0f,%.0f)-(%.0f,%.0f)",
+        const int pw=static_cast<int>(std::lround(b.z-b.x));
+        const int ph=static_cast<int>(std::lround(b.w-b.y));
+        char key[160]{};
+        std::snprintf(key,sizeof(key),"%.0fx%.0f|%ux%u|%ldx%ld|%.2fx%.2f|%dx%d",
             io.DisplaySize.x,io.DisplaySize.y,bufferDesc.Width,bufferDesc.Height,
             cr.right-cr.left,cr.bottom-cr.top,io.DisplayFramebufferScale.x,io.DisplayFramebufferScale.y,
-            b.x,b.y,b.z,b.w);
-        if(lastDisplayDiagnostic!=buf) {
-            lastDisplayDiagnostic=buf;
-            diagnostic(lastDisplayDiagnostic);
+            pw,ph);
+        if(lastDisplayDiagnostic!=key) {
+            lastDisplayDiagnostic=key;
+            char buf[256]{};
+            std::snprintf(buf,sizeof(buf),"界面几何：Display=%.0fx%.0f，BackBuffer=%ux%u，Client=%ldx%ld，Scale=%.2fx%.2f，面板=(%.0f,%.0f)-(%.0f,%.0f)",
+                io.DisplaySize.x,io.DisplaySize.y,bufferDesc.Width,bufferDesc.Height,
+                cr.right-cr.left,cr.bottom-cr.top,io.DisplayFramebufferScale.x,io.DisplayFramebufferScale.y,
+                b.x,b.y,b.z,b.w);
+            diagnostic(buf);
         }
     }
 
     if(wasOpen && !view.open) {
+        view.passiveTextInput=false;
+        view.passiveMouseOver=false;
         releaseUntil=GetTickCount64()+120;
         ImGui::GetIO().ClearInputKeys();
+        ImGui::ClearActiveID();
         UpdateInputCapture(GetTickCount64());
     }
 

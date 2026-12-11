@@ -1,4 +1,5 @@
 #include "catalog_runtime.h"
+#include "native_hooks.h"
 #include "native_layout.h"
 #include <Windows.h>
 #include <array>
@@ -343,6 +344,34 @@ SongSelectState CatalogRuntime::ReadSongSelect() const {
     SongSelectState s;
     if(!impl_ || !impl_->base) return s;
     const uintptr_t base=impl_->base;
+    // PS4 Future Tone UI 分支：ps4.dll 会覆写 kPvSelectorSwitch 为假缓冲区，必须改读 PVselPS4Ctrl 捕获的真实实例。
+    if(IsFutureToneMode()) {
+        uintptr_t custCtrl=0;
+        if(ReadAt(base+nl::rva::kCustomizeTask+nl::customize_task::kController,custCtrl) && custCtrl!=0) return s;
+        const uintptr_t ps4Sel=ActivePvSelPs4();
+        if(!ps4Sel || IsPs4SurvivalMode()) return s;
+        int32_t state68=0,state6C=0,pv=0;
+        if(!ReadAt(ps4Sel+nl::pv_sel_ps4::kConfirmState,state68) || !ReadAt(ps4Sel+nl::pv_sel_ps4::kState,state6C)) return s;
+        if(!ReadAt(ps4Sel+nl::pv_sel_ps4::kPvId,pv)) return s;
+        if(pv==-2) {
+            uintptr_t data2=0,entry=0;
+            int32_t randId=0;
+            if(ReadAt(ps4Sel+nl::pv_sel_ps4::kRandomPv,data2) && data2
+                && ReadAt(data2,entry) && entry && ReadAt(entry,randId) && randId>0 && randId<1000000)
+                pv=randId;
+        }
+        const bool isPlaylist=IsPs4PlaylistMode();
+        // 实机核对（2026-12-11）：按确认后 state68/state6C 依次经过 (6,7) -> (7,8) -> (8,8)，合并 7/8 消除两帧 PV-1 闪烁。
+        const bool confirming=!isPlaylist && (state6C==nl::pv_sel_ps4::kConfirmSetup || state6C==nl::pv_sel_ps4::kConfirmWindow || state68==nl::pv_sel_ps4::kConfirmWindow);
+        const bool browsing=state6C==nl::pv_sel_ps4::kStateIdle && !confirming;
+        s.selectorState=confirming?(state68==nl::pv_sel_ps4::kConfirmWindow?state68:state6C):state6C;
+        if(pv<=0 || pv>=1000000) return s;
+        if(!browsing && !confirming) return s;
+        s.inSongSelect=browsing;
+        s.confirming=confirming;
+        s.pvId=pv;
+        return s;
+    }
     int32_t mode=0,sub=0;
     uintptr_t sel=0;
     int32_t state=0,pv=0;

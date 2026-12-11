@@ -52,8 +52,11 @@ float ThemedTabOverhang(float height);
 bool ThemedPrimaryButton(const char* label,const ImVec2& size);
 // 参数 label/size 为次要操作文字和尺寸；Pearl 绘制浅底深字描边的切角矩形，与换装按钮成对，Classic 为普通按钮。
 bool ThemedSecondaryButton(const char* label,const ImVec2& size);
+// 参数 label/selected/size 为普通工具栏/筛选/槽位矩形按钮；Pearl 绘制 0 圆角 1px 描边矩形（选中用初音青或 accentBg），
+// Classic 保留圆角普通按钮。严禁把普通按钮画成斜切 Tab。
+bool ThemedRectButton(const char* label,bool selected,const ImVec2& size,const ImVec4* accentBg=nullptr);
 // 参数 title/storage 为窗口标题和名称缓冲；返回主窗口 Begin 名称。Pearl 隐藏 ImGui 自带标题，改由 DrawThemedWindowFrame 绘制。
-const char* ThemedWindowName(const char* title,std::string& storage);
+const char* ThemedWindowName(const char* title,std::string& storage,const char* id="DivaStageSwap");
 // 参数 title 为窗口标题；在主窗口 Begin 之后调用。Pearl 绘制白色标题、标题下斜纹、粉色色块与底边色带，Classic 不绘制。
 void DrawThemedWindowFrame(const char* title);
 }

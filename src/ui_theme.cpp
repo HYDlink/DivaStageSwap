@@ -276,9 +276,38 @@ bool ThemedSecondaryButton(const char* label,const ImVec2& size) {
     ImGui::PopStyleColor(); return pressed;
 }
 
-const char* ThemedWindowName(const char* title,std::string& storage) {
+bool ThemedRectButton(const char* label,bool selected,const ImVec2& size,const ImVec4* accentBg) {
+    const auto& palette=Palette();
+    if(currentTheme!=UiTheme::Pearl) {
+        const ImVec4 bg=selected?(accentBg?*accentBg:palette.tabSelectedBg):palette.tabBg;
+        const ImVec4 fg=selected?palette.tabSelectedText:palette.tabText;
+        ImGui::PushStyleColor(ImGuiCol_Button,bg);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,selected?bg:palette.tabHoveredBg);
+        ImGui::PushStyleColor(ImGuiCol_Text,fg);
+        const bool pressed=ImGui::Button(label,size);
+        ImGui::PopStyleColor(3);
+        return pressed;
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text,selected?palette.tabSelectedText:Hex(kTextPrimary));
+    const bool pressed=ShapedButton(label,size,[&](ImDrawList* draw,ImVec2 min,ImVec2 max,bool hovered,bool active) {
+        const ImVec4 selBg=accentBg?*accentBg:palette.tabSelectedBg;
+        const ImVec4 fill=selected?selBg
+            :active?ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive)
+            :hovered?palette.tabHoveredBg:palette.tabBg;
+        const ImU32 borderCol=selected
+            ?(accentBg?ImGui::GetColorU32(*accentBg):ImGui::GetColorU32(ImGuiCol_NavHighlight))
+            :ImGui::GetColorU32(ImGuiCol_Border);
+        draw->AddRectFilled(min,max,ImGui::GetColorU32(fill),0.0f);
+        draw->AddRect(min,max,borderCol,0.0f,0,1.0f);
+    });
+    ImGui::PopStyleColor();
+    return pressed;
+}
+
+const char* ThemedWindowName(const char* title,std::string& storage,const char* id) {
     storage=currentTheme==UiTheme::Pearl?std::string():std::string(title);
-    storage+="###DivaStageSwap";
+    storage+="###";
+    storage+=(id && *id)?id:"DivaStageSwap";
     return storage.c_str();
 }
 

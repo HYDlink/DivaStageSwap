@@ -11,65 +11,52 @@
 namespace diva::stageswap {
 namespace fs=std::filesystem;
 
-// 服装套装槽位（对应原生 A–C / 单曲 1 及 DivaExtraModuleSets 的 A–Z / 单曲 1–10）。
-enum class SlotKind : uint8_t { None=0, Shared=1, Song=2 };
+// 独立舞台槽位（彻底剥离服装槽位 Module Set，由 DivaStageSwap 独立管理并写入云存档 DivaStageSwap.dat）。
+enum class StageSlotKind : uint8_t { Orig=0, Song=1, Global=2 };
+inline constexpr int kMaxSongStageSlots=5;
+inline constexpr int kMaxGlobalStageSlots=5;
 
-struct SlotRef {
-    SlotKind kind=SlotKind::None;
-    int index=0; // 0-based: Shared 0..25 (A..Z), Song 0..9 (1..10)
+struct StageSlotRef {
+    StageSlotKind kind=StageSlotKind::Orig;
+    int index=0; // 0-based: Song 0..4 (槽位 1..5), Global 0..4 (全局 G1..G5)
 
     bool IsValid() const {
-        if(kind==SlotKind::Shared) return index>=0 && index<26;
-        if(kind==SlotKind::Song) return index>=0 && index<10;
+        if(kind==StageSlotKind::Orig) return true;
+        if(kind==StageSlotKind::Song) return index>=0 && index<kMaxSongStageSlots;
+        if(kind==StageSlotKind::Global) return index>=0 && index<kMaxGlobalStageSlots;
         return false;
     }
-    bool operator==(const SlotRef&) const=default;
-    bool operator<(const SlotRef& o) const {
+    bool operator==(const StageSlotRef&) const=default;
+    bool operator<(const StageSlotRef& o) const {
         if(kind!=o.kind) return kind<o.kind;
         return index<o.index;
     }
 };
 
-struct PvSlotKey {
-    int32_t pvId=0;
-    SlotRef slot;
+struct StageSlotData {
+    std::string name;                            // 可选短名称（如“雪夜”“演唱会”）
+    std::string stage;                           // 整首/主舞台目标舞台名；空或 none 表示未设
+    std::optional<SwapScope> scope;              // All / Main；未设时沿用全局 scope
+    std::map<std::string,std::string> perSource; // 按源舞台逐条映射（源舞台大写 -> 目标舞台名或 none）
 
-    bool operator==(const PvSlotKey&) const=default;
-    bool operator<(const PvSlotKey& o) const {
-        if(pvId!=o.pvId) return pvId<o.pvId;
-        return slot<o.slot;
-    }
+    bool IsEmpty() const { return stage.empty() && perSource.empty(); }
+    bool operator==(const StageSlotData&) const=default;
 };
 
-// 按源舞台逐个映射：pv.<id>.stage.<源舞台> = 目标舞台（none 表示该源舞台保持原样）。
-struct PvStageKey {
-    int32_t pvId=0;
-    std::string source; // 源舞台名（大写）
+struct SongSlotConfig {
+    StageSlotRef active{StageSlotKind::Orig,0}; // 本曲当前激活槽位（Orig / Song i / Global g）
+    std::vector<StageSlotData> slots;           // 本曲独立槽位列表（最多 kMaxSongStageSlots）
 
-    bool operator==(const PvStageKey&) const=default;
-    bool operator<(const PvStageKey& o) const {
-        if(pvId!=o.pvId) return pvId<o.pvId;
-        return source<o.source;
-    }
-};
-
-// 单曲设置：pv.<id> = 舞台名[,all|main]；舞台名为 none/-/off 表示该曲保持原样。
-// 槽位绑定：pv.<id>.song.<1..10> / pv.<id>.shared.<A..Z> / shared.<A..Z>。
-// 未写范围时沿用全局 scope。
-struct PvOverride {
-    std::string stage;
-    std::optional<SwapScope> scope;
-    bool operator==(const PvOverride&) const=default;
+    bool operator==(const SongSlotConfig&) const=default;
 };
 
 struct SwapSettings {
     bool enabled=true;
-    std::string targetStage;                    // 全局目标舞台名；空表示不替换
-    std::map<int32_t,PvOverride> perPv;         // 单曲通用设置
-    std::map<PvSlotKey,PvOverride> perPvSlot;   // 单曲 + 槽位专属绑定
-    std::map<int,PvOverride> perSharedSlot;     // 全局全曲槽位绑定（index 0..25 -> A..Z）
-    std::map<PvStageKey,std::string> perSource; // 单曲按源舞台逐个映射（优先于整首/主舞台设置）
-    std::vector<std::string> favorites;         // 收藏舞台（大写舞台名，保持收藏顺序）
+    std::string targetStage;                         // 兜底全局目标舞台名；空表示不替换
+    int activeGlobalSlot=-1;                         // 当前全局覆盖槽位（0..4 对应 G1..G5，强覆盖所有曲目；-1 表示关闭全局覆盖）
+    std::vector<StageSlotData> globalSlots;          // 独立全局舞台槽位（G1..G5，跨曲共享）
+    std::map<int32_t,SongSlotConfig> songSlots;      // 每首歌的独立舞台槽位与当前激活槽位
+    std::vector<std::string> favorites;              // 收藏舞台（大写舞台名，保持收藏顺序）
     SwapScope scope=SwapScope::All;
     LightingMode lighting=LightingMode::Target;
     bool hideSceneAuth3d=true;
@@ -84,7 +71,7 @@ struct SwapSettings {
     std::string language="auto";
     std::string uiColorOutput="auto";
     float fontSize=19.0f;
-    float uiScale=0.0f;           // 0 = 自动（同 PVSeek/DSCTimeline 温和曲线）；>0 时按用户指定倍率（0.75..2.50）
+    float uiScale=0.0f;           // 0 = 自动；>0 时按用户指定倍率（0.75..2.50）
     bool showBadge=true;
     bool autoOpenOnConfirm=true;  // 选曲按确认弹出模式选择窗口时自动以旁观模式打开面板
 
@@ -103,27 +90,31 @@ struct SwapSettings {
 };
 
 struct ResolvedTarget {
-    std::string stage;   // 空表示不替换
+    std::string stage;           // 空表示不替换
     SwapScope scope=SwapScope::All;
-    bool fromSong=false; // 来自单曲设置（含单曲槽位）
-    bool fromSlot=false; // 来自槽位专属绑定（单曲槽位或全局槽位）
-    SlotRef matchedSlot; // 命中的槽位（fromSlot==true 时有效）
+    bool fromSong=false;         // 来自本曲独立槽位
+    bool fromSlot=false;         // 来自独立槽位（本曲槽位或全局槽位）
+    StageSlotRef matchedSlot{};  // 命中的独立槽位
+    std::string slotName;        // 命中槽位的自定义名称（可为空）
 };
 
-// 返回某首 PV 在指定服装槽位下应使用的目标舞台与范围。
-// 优先级：单曲+当前槽位 > 单曲通用 > 全局全曲槽位 > 全局目标。
-ResolvedTarget ResolveTarget(const SwapSettings& settings,int32_t pvId,SlotRef activeSlot={});
-// 兼容旧接口：只返回目标舞台名。
-std::string ResolveTargetStage(const SwapSettings& settings,int32_t pvId,SlotRef activeSlot={});
+// 返回某首 PV 在其当前激活的独立舞台槽位下应使用的目标舞台与范围。
+ResolvedTarget ResolveTarget(const SwapSettings& settings,int32_t pvId);
+std::string ResolveTargetStage(const SwapSettings& settings,int32_t pvId);
 bool IsKeepOriginal(std::string_view stage);
 size_t CountConfiguredOverrides(const SwapSettings& settings);
 bool HasAnyMappings(const SwapSettings& settings);
-// 文本中是否出现某个键（用于判断云存档是否已经包含收藏等新键）。
 bool SettingsTextHasKey(std::string_view text,std::string_view key);
-std::string FormatSlotKey(SlotRef slot);
-// 本曲的逐个映射（源舞台名 → 目标舞台名，目标可为 none）；总开关关闭时为空。
+std::string FormatStageSlotRef(StageSlotRef slot);
+// 本曲当前激活槽位的逐个映射（源舞台名 → 目标舞台名，目标可为 none）；总开关关闭或当前非本曲槽位时为空。
 std::vector<std::pair<std::string,std::string>> SourceMappingsFor(const SwapSettings& settings,int32_t pvId);
 bool HasSourceMappings(const SwapSettings& settings,int32_t pvId);
+// 读取某曲当前激活的独立槽位（若该曲无配置返回 Orig）。
+StageSlotRef ActiveStageSlotFor(const SwapSettings& settings,int32_t pvId);
+// 构建 < / > 步进的完整槽位顺序：原舞台 → 本曲槽位 1..N → 全部全局槽位 G1..G5。
+std::vector<StageSlotRef> BuildSlotStepOrder(const SwapSettings& settings,int32_t pvId);
+// 在 BuildSlotStepOrder 序列中按 delta 循环步进（delta==0 保持原位）。
+StageSlotRef StepStageSlot(const SwapSettings& settings,int32_t pvId,StageSlotRef current,int delta);
 // 收藏：大小写不敏感；Toggle 返回切换后的状态。
 bool IsFavorite(const SwapSettings& settings,std::string_view stage);
 bool ToggleFavorite(SwapSettings& settings,std::string_view stage);
@@ -133,7 +124,6 @@ struct ParsedHotkey {
     bool ctrl=false,shift=false,alt=false;
     bool valid=false;
 };
-// 支持 F1–F12、单个字母/数字，可加 Ctrl+/Shift+/Alt+；无效时 valid=false。
 ParsedHotkey ParseHotkey(std::string_view text);
 std::string FormatHotkey(const ParsedHotkey& hotkey);
 
@@ -141,28 +131,15 @@ const char* ScopeName(SwapScope scope);
 const char* LightingName(LightingMode mode);
 SwapSettings ParseSettings(std::string_view text);
 SwapSettings LoadSettings(const fs::path& path);
-// 合并加载本地 settings.ini 与云存档映射文件（云存档存在时以其映射为准）。
 SwapSettings LoadCombinedSettings(const fs::path& localPath,const fs::path& cloudPath);
-// 仅格式化映射数据与收藏（供写入云存档 DivaStageSwap.dat）。
 std::string FormatMappingsText(const SwapSettings& settings);
-// 参数 original 为现有 settings.ini 全文；返回写回后的全文：已知键原地改值并保留注释与顺序，
-// 未出现的键追加到末尾，单曲设置统一写在“单曲设置”标记之后（按 PV 编号排序）。
 std::string UpdateSettingsText(std::string_view original,const SwapSettings& settings);
-// 原子写回（临时文件 + 替换）；返回是否成功。
 bool SaveSettings(const fs::path& path,const SwapSettings& settings);
-// 仅将舞台映射（target_stage / pv.* / shared.*）原子写入云存档文件。
 bool SaveCloudMappings(const fs::path& cloudPath,const SwapSettings& settings);
 std::string FormatSettings(const SwapSettings& settings);
 
-// 云存档文件名：游戏的 Steam Auto-Cloud 只同步存档目录下的 *.dat（.ini / .ldat 都不同步）。
 inline constexpr wchar_t kCloudFileName[]=L"DivaStageSwap.dat";
-inline constexpr wchar_t kLegacyCloudFileName[]=L"DivaStageSwap.ini"; // 旧版误用的文件名，从未进入云同步
-enum class LegacyCloudMigration {
-    None,       // 没有旧文件
-    Migrated,   // 旧文件内容（缺少的收藏取本地 settings.ini）已写入新文件
-    Superseded, // 新文件已存在（如从云端下载），旧文件不再使用
-    Failed,     // 写入新文件失败，旧文件保留
-};
-// 迁移旧版 DivaStageSwap.ini：成功或被取代后把旧文件改名为 *.ini.migrated 留作备份。
+inline constexpr wchar_t kLegacyCloudFileName[]=L"DivaStageSwap.ini";
+enum class LegacyCloudMigration { None, Migrated, Superseded, Failed };
 LegacyCloudMigration MigrateLegacyCloudFile(const fs::path& localPath,const fs::path& legacyPath,const fs::path& cloudPath);
 }
