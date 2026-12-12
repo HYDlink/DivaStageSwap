@@ -2,6 +2,12 @@
 
 《初音未来 Project DIVA Mega Mix+》（PC 1.03）DivaModLoader 插件：无需改包，在选曲界面直接把任意歌曲的 3D 舞台替换为另一首歌的舞台，保留原曲镜头、角色动作与手持道具。
 
+![DivaStageSwap 选曲界面舞台切换面板实机截图](docs/images/stage-swap-panel.jpg)
+
+![DivaStageSwap 多舞台逐个映射实机截图](docs/images/stage-swap-multistage.jpg)
+
+![DivaStageSwap PV 播放中热切舞台实机截图](docs/images/stage-swap-hot-switch.jpg)
+
 ## 安装方法
 
 1. 在 [Releases](https://github.com/HYDlink/DivaStageSwap/releases) 下载最新 `DivaStageSwap-v*.zip`。
