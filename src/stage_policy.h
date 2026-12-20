@@ -74,20 +74,4 @@ HotSwitchFields PlanHotSwitch(const std::vector<int32_t>& originalStages,const s
 // 从候选（收藏顺序）中取前 maxCount 个有效、未重复的舞台作为热切预加载池。
 std::vector<int32_t> SelectHotPool(const std::vector<int32_t>& candidates,size_t maxCount);
 
-// 目标舞台的常驻场景/灯光 Auth3D 挑选（用于修复仅靠静态 stage_data 时地板/天空/灯光缺失的舞台，如 STGPV239S01）。
-struct StageFieldAuthSample {
-    std::vector<std::string> auth3dNames;
-    std::string lightName;
-};
-
-struct TargetStageAuthPlan {
-    std::vector<std::string> sceneNames; // 常驻场景 Auth3D（出现率 >= 60%，排除 _HRC_ 与 _LT_）
-    std::string lightName;               // 常驻灯光 Auth3D（出现率 >= 50% 的最高频项；允许为空）
-};
-
-// 从目标舞台在源歌曲各场次中的 Auth3D 使用记录中，筛选常驻场景与灯光 Auth3D。
-TargetStageAuthPlan SelectTargetStageAuth3d(std::string_view targetStageName,
-                                            const std::vector<StageFieldAuthSample>& samples,
-                                            bool includeLight);
-
 }

@@ -1,6 +1,6 @@
 # DivaStageSwap 现状与接手说明
 
-> 最后更新：2026-12-08（凌晨，已完成摄影棚固定正面镜头/隐藏角色/WebP 编解码、`Auth3d::Light::ctrl` 越界崩溃根治、方案 H 伸缩双栏面板 + 4K 自适应缩放 + 砍掉游玩自动补抓，均已构建通过 4/4 CTest 并部署；摄影棚已实机产出 513+ 张 WebP 缩略图）。新对话先读本文，再按需读 [README.md](../README.md)、[PHASE2_PROPOSAL.md](PHASE2_PROPOSAL.md)、[ACCEPTANCE.md](ACCEPTANCE.md)、[RE_PC103_STAGE.md](RE_PC103_STAGE.md)。
+> 最后更新：2026-12-20（已归档 `shared/thirdparty/PD_Tool`、落盘共用 Auth3D 参考 [../../shared/docs/AUTH3D_A3DA_REFERENCE.md](../../shared/docs/AUTH3D_A3DA_REFERENCE.md) 与本项目适配总文档 [AUTH3D_STAGE_ADAPTATION.md](AUTH3D_STAGE_ADAPTATION.md)；已完成独立模块 `auth3d_adapter.*` / `auth3d_runtime_patch.*`，实现 A1+A2 同曲跨子舞台共享与多舞台显隐修补（已实机验证 `PV045 → STGPV612S01` 黑天空根治）及 A3 天空/云/海面防瞬移去跳变平滑（构建与 CTest 5/5 通过，待部署实机验收））。新对话先读本文与 [AUTH3D_STAGE_ADAPTATION.md](AUTH3D_STAGE_ADAPTATION.md)，再按需读 [README.md](../README.md)、[PHASE2_PROPOSAL.md](PHASE2_PROPOSAL.md)、[ACCEPTANCE.md](ACCEPTANCE.md)、[RE_PC103_STAGE.md](RE_PC103_STAGE.md)。
 
 ## 1. 一句话现状
 
@@ -55,8 +55,10 @@
 | --- | --- |
 | `src/mod.cpp` | DML 导出：`Init`（设置、语言、宿主、回调接线）、`PostInit`（装 Hook、初始化目录）、`D3DInit`、`OnFrame`（选曲状态日志、目录 Tick、输入泵、绘制）、`OnResize` |
 | `src/native_layout.h` | **所有 RVA / 偏移的事实源**：舞台链路、pv_db、ModeInfo、PVSelectorSwitch 状态机、输入、语言 |
-| `src/native_hooks.*` | 3 个舞台 Hook 与输入 Hook；`PrepareSwap` 在 SEH 保护下改写 field 舞台与预加载列表；`GetLastSwap()` 供面板显示；`SetInputCapture()` |
-| `src/stage_policy.*` | 纯逻辑：替换计划（全部 / 主舞台、2D 背景不动、预加载列表重算） |
+| `src/native_hooks.*` | 舞台/光照/输入/摄影棚/FT UI Hook 入口；携带目标舞台 Auth3D 的加载与卸载；调用 `auth3d_runtime_patch` |
+| `src/auth3d_adapter.*` | **独立模块（纯逻辑）**：跨曲换舞台的 Auth3D 适配决策（舞台前缀提取、词边界天空识别、同曲跨子舞台共享筛选、A2 多舞台显隐过滤与天空黑洞兜底、A3 天空/云/海面去跳变展开与稳态锁轴），零游戏内存依赖，全量单测 |
+| `src/auth3d_runtime_patch.*` | **独立模块（运行时）**：PC 1.03 `Auth3dManager` / `Scene` / `Object` / `ModelTransform` / `Fcurve` 14 处特征字节校验、SEH 安全读取与 A2/A3 原地修补（详见 [AUTH3D_STAGE_ADAPTATION.md](AUTH3D_STAGE_ADAPTATION.md)） |
+| `src/stage_policy.*` | 纯逻辑：替换计划（全部 / 主舞台、2D 背景不动、原曲道具对象集保留、热切预加载池） |
 | `src/settings.*` | 解析与写回 `settings.ini`：原子写；保留注释与行尾注释；`pv.*` 行统一写在“单曲设置”标记之后；热键解析 |
 | `src/stage_catalog.*` | 纯逻辑：舞台名解析（`STGPVnnnSmm` / `STGD2PV` / `STGNS` / `STGD2NS` / `STGAETBACK`）、主舞台与开场舞台、使用者、预览来源、检索（移植 DIGS 的规范化和罗马音）、DIGS 参照表解析 |
 | `src/catalog_runtime.*` | 游戏内读取：pv_db（歌名 +0x08、读音 +0x28、难度 +0xB0、field +0x1D8）和舞台库（调 `0x5C2750/0x5C0D00`）；每帧 256 个舞台或 16 首歌；后台线程 `FinalizeCatalog`；`ReadSongSelect()` 读选曲状态；`GameLanguage()` |

@@ -1,4 +1,4 @@
-# 打包 DivaStageSwap 本地 Release ZIP，默认输出到上级工作区的 releases/ 目录。
+﻿# 打包 DivaStageSwap 本地 Release ZIP，默认输出到上级工作区的 releases/ 目录。
 param(
   [string]$Version = '',
   [string]$OutDir = ''
@@ -8,7 +8,7 @@ $projectRoot = Split-Path $PSScriptRoot -Parent
 if (-not $Version) {
   $cfgText = [IO.File]::ReadAllText((Join-Path $projectRoot 'config/config.toml'))
   $m = [regex]::Match($cfgText, '(?m)^\s*version\s*=\s*"([^"]+)"')
-  $Version = if ($m.Success) { $m.Groups[1].Value } else { '0.2.2' }
+  $Version = if ($m.Success) { $m.Groups[1].Value } else { '0.2.3' }
 }
 if (-not $OutDir) {
   $OutDir = Join-Path (Split-Path $projectRoot -Parent) 'releases'

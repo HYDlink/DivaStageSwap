@@ -172,6 +172,35 @@ int wmain(int argc,wchar_t** argv) {
         ok&=Match(base,0x25D8DA,fAuth,sizeof(fAuth),"pv_db_pv_field+0x10 auth_3d_list");
         const unsigned char fLight[]={0x48,0x8D,0x5F,0x58};
         ok&=Match(base,0x25DD78,fLight,sizeof(fLight),"pv_db_pv_field+0x58 light");
+        // 携带 Auth3D 显隐与运动防瞬移修补所需偏移特征
+        const unsigned char a3dSlots[]={0x48,0x69,0xC8,0x90,0x0C,0x00,0x00,0x48,0x8D,0x05,0x92,0xAA,0x1C,0x01};
+        const unsigned char a3dLoadState[]={0x41,0x83,0xBE,0x70,0x0C,0x00,0x00,0x02};
+        const unsigned char a3dObjEnd[]={0x4C,0x8B,0x89,0x58,0x0B,0x00,0x00};
+        const unsigned char a3dObjStride[]={0x48,0x05,0x40,0x0C,0x00,0x00};
+        const unsigned char a3dRotFc[]={0x48,0x8D,0x8F,0x18,0x01,0x00,0x00};
+        const unsigned char a3dTransFc[]={0x48,0x8D,0x8F,0xF0,0x01,0x00,0x00};
+        const unsigned char a3dVisFc[]={0x48,0x8D,0x8F,0xC8,0x02,0x00,0x00};
+        const unsigned char a3dVisBool[]={0x88,0x87,0x34,0x03,0x00,0x00};
+        const unsigned char a3dFcVal[]={0xF3,0x0F,0x10,0x43,0x04};
+        const unsigned char a3dFcEpPost[]={0x8B,0x4B,0x10};
+        const unsigned char a3dFcValDelta[]={0xF3,0x0F,0x59,0x73,0x18};
+        const unsigned char a3dFcKeyCnt[]={0x48,0x8B,0x73,0x38};
+        const unsigned char a3dFcKeyPtr[]={0x48,0x8B,0x7B,0x40};
+        const unsigned char a3dUidName[]={0x49,0x8D,0xBE,0x18,0x0B,0x00,0x00};
+        ok&=Match(base,0x2E16E8,a3dSlots,sizeof(a3dSlots),"Auth3d 场景数组 0x14AC188 步长 0xC90");
+        ok&=Match(base,0x2E0192,a3dLoadState,sizeof(a3dLoadState),"Auth3d Scene+0xC70 load_state");
+        ok&=Match(base,0x2DCC3A,a3dObjEnd,sizeof(a3dObjEnd),"Auth3d Scene+0xB58 object_holder");
+        ok&=Match(base,0x2DCC51,a3dObjStride,sizeof(a3dObjStride),"Auth3d Object 步长 0xC40");
+        ok&=Match(base,0x2CF3DD,a3dRotFc,sizeof(a3dRotFc),"Auth3d Object+0x118 fcurve_rotation");
+        ok&=Match(base,0x2CF431,a3dTransFc,sizeof(a3dTransFc),"Auth3d Object+0x1F0 fcurve_translation");
+        ok&=Match(base,0x2CF485,a3dVisFc,sizeof(a3dVisFc),"Auth3d Object+0x2C8 fcurve_visibility");
+        ok&=Match(base,0x2CF4B0,a3dVisBool,sizeof(a3dVisBool),"Auth3d Object+0x334 visibility");
+        ok&=Match(base,0x2CD79F,a3dFcVal,sizeof(a3dFcVal),"Auth3d Fcurve+0x04 static_value");
+        ok&=Match(base,0x2CD6EC,a3dFcEpPost,sizeof(a3dFcEpPost),"Auth3d Fcurve+0x10 ep_type_post");
+        ok&=Match(base,0x2CD74D,a3dFcValDelta,sizeof(a3dFcValDelta),"Auth3d Fcurve+0x18 value_delta");
+        ok&=Match(base,0x2CD5CD,a3dFcKeyCnt,sizeof(a3dFcKeyCnt),"Auth3d Fcurve+0x38 key_count");
+        ok&=Match(base,0x2CD5E2,a3dFcKeyPtr,sizeof(a3dFcKeyPtr),"Auth3d Fcurve+0x40 key_ptr");
+        ok&=Match(base,0x2D97BF,a3dUidName,sizeof(a3dUidName),"Auth3d Object+0xB18 uid_name");
     }
     // 面板用到的只读入口：输入函数尾部特征、pv_db 获取器、语言目录调用点、难度查询步长。
     const unsigned char inputTail[]={0x49,0x8B,0x48,0x08,0x49,0x2B,0x08,0x48,0xF7,0xE9};

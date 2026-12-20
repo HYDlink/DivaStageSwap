@@ -109,6 +109,8 @@ constexpr uintptr_t kAuth3dHandleSetPause=0x2E1460;     // [ReDIVA] void Handle:
 constexpr uintptr_t kAuth3dHandleSetEnabled=0x2E14E0;   // [ReDIVA] void Handle::set_enabled(Handle*, bool)
 constexpr uintptr_t kAuth3dHandleSetLooped=0x2E1520;    // [ReDIVA] void Handle::set_looped(Handle*, bool)
 constexpr uintptr_t kAuth3dHandleSetVisible=0x2E1750;   // [ReDIVA] void Handle::set_visible(Handle*, bool)
+// [ReDIVA] Auth3dManager 场景槽位数组（256 项、步长 0xC90；0x2E16E8 核对）。
+constexpr uintptr_t kAuth3dScenes=0x14AC188;
 
 // ---- 面板：PV 数据库、选曲状态、输入、语言（与 DivaInGameSearch / DivaExtraModuleSets 共用已核查地址） ----
 constexpr uintptr_t kPvDb=0x1753780;            // [NC] 静态 pv_db 对象（+0x98/+0xA0 为 pv_db_pv* 向量）
@@ -274,6 +276,53 @@ constexpr uintptr_t kCamBlur=0x164;       // int32_t
 constexpr uintptr_t kShadowOff=0x168;     // bool
 constexpr uintptr_t kPlayEffListBegin=0x170; // std::vector<uint64_t>
 constexpr uintptr_t kStopEffListBegin=0x188; // std::vector<uint64_t>
+}
+
+// Auth3D Scene / Object / Fcurve 运行期布局（由 0x2E16E8 / 0x2DCC3A / 0x2E0192 / 0x2CF485 / 0x2CD590 / 0x2D97BF 核对）。
+// 用于对携带的目标舞台 Auth3D 做跨子舞台显隐过滤与天空/背景黑屏缺口修补（不分配或释放游戏堆内存）。
+namespace auth3d_scene {
+constexpr size_t kSlotCount=0x100;
+constexpr uintptr_t kStride=0xC90;
+constexpr uintptr_t kUid=0x000;               // int32_t M_uid
+constexpr uintptr_t kMyHandle=0x004;          // int32_t my_handle
+constexpr uintptr_t kObjectHolderBegin=0xB50; // std::vector<Object> object_holder（元素 0xC40）
+constexpr uintptr_t kObjectHolderEnd=0xB58;
+constexpr uintptr_t kLoadState=0xC70;         // int32_t load_state（0 未加载 / 1 加载中 / 2 就绪）
+constexpr int32_t kLoadStateDone=2;
+}
+
+namespace auth3d_object {
+constexpr uintptr_t kSize=0xC40;            // sizeof(Object)（0x2DCC51 / 0x2E03EF 核对）
+constexpr uintptr_t kRotFcurveBase=0x118;   // ModelTransform::fcurve_rotation.x/y/z（+0x118/+0x160/+0x1A8，0x2CF3DD 核对）
+constexpr uintptr_t kTransFcurveBase=0x1F0; // ModelTransform::fcurve_translation.x/y/z（+0x1F0/+0x238/+0x280，0x2CF431 核对）
+constexpr uintptr_t kFcurveStride=0x48;     // sizeof(Fcurve)
+constexpr uintptr_t kVisFcurve=0x2C8;       // ModelTransform::fcurve_visibility（0x2CF485 核对）
+constexpr uintptr_t kVisibility=0x334;      // bool ModelTransform::visibility（0x2CF4B0 / 0x2DEF72 核对）
+constexpr uintptr_t kName=0xAF8;            // std::string Object::name（0x2DDF68 核对）
+constexpr uintptr_t kUidName=0xB18;         // std::string Object::uid_name（0x2D97BF -> 0x466A00 核对）
+constexpr uintptr_t kParentName=0xB38;      // std::string Object::parent_name（0x2DDF50 核对）
+}
+
+namespace auth3d_fcurve {
+constexpr uintptr_t kType=0x00;        // int32_t m_type（0=STATIC_0, 1=STATIC_DATA, 2=LINEAR, 3=HERMITE, 4=NO_INTERP）
+constexpr uintptr_t kStaticValue=0x04; // float m_static_value（0x2CD79F 核对）
+constexpr uintptr_t kMaxFrame=0x08;    // float m_max_frame
+constexpr uintptr_t kEpTypePre=0x0C;   // int32_t m_ep_type_pre（0=Const, 1=Linear, 2=Cycle, 3=CycleOffset，0x2CD603 核对）
+constexpr uintptr_t kEpTypePost=0x10;  // int32_t m_ep_type_post（0x2CD6EC 核对）
+constexpr uintptr_t kFrameDelta=0x14;  // float m_frame_delta（0x2CD629 核对）
+constexpr uintptr_t kValueDelta=0x18;  // float m_value_delta（CycleOffset 周期值增量，0x2CD74D 核对）
+constexpr uintptr_t kKeyCount=0x38;    // size_t m_key_data_size（0x2CD5CD 核对）
+constexpr uintptr_t kKeyPtr=0x40;      // const KeyData* m_key_data_ptr（0x2CD5E2 核对；每项 16 字节 {frame,value,l,r}）
+constexpr uintptr_t kKeyStride=0x10;
+constexpr int32_t kTypeStatic0=0;
+constexpr int32_t kTypeStaticData=1;
+constexpr int32_t kTypeLinear=2;
+constexpr int32_t kTypeHermite=3;
+constexpr int32_t kTypeNoInterp=4;
+constexpr int32_t kEpConst=0;
+constexpr int32_t kEpLinear=1;
+constexpr int32_t kEpCycle=2;
+constexpr int32_t kEpCycleOffset=3;
 }
 
 }

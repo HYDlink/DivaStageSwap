@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(DivaStageSwap VERSION 0.2.2 LANGUAGES C CXX)
+project(DivaStageSwap VERSION 0.2.3 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -54,18 +54,20 @@ add_custom_command(OUTPUT ${I18N_OUT}/i18n_keys.h ${I18N_OUT}/i18n_data.inc
   DEPENDS I18nGen ${I18N_LOCALES})
 add_custom_target(i18n_generated DEPENDS ${I18N_OUT}/i18n_keys.h ${I18N_OUT}/i18n_data.inc)
 
-# 纯逻辑：替换决策、设置、舞台目录与检索（不触碰游戏内存）。
+# 纯逻辑：替换决策、Auth3D 适配、设置、舞台目录与检索（不触碰游戏内存）。
 add_library(stage_swap_core STATIC
   src/stage_policy.cpp
+  src/auth3d_adapter.cpp
   src/settings.cpp
   src/stage_catalog.cpp
   src/thumbnail_image.cpp)
 target_include_directories(stage_swap_core PUBLIC src)
 target_link_libraries(stage_swap_core PUBLIC normaliz)
 
-# 运行时：原生 Hook、运行时目录读取、界面（ImGui DX11）。
+# 运行时：原生 Hook、Auth3D 运行期修补、运行时目录读取、界面（ImGui DX11）。
 add_library(stage_swap_ui STATIC
   src/native_hooks.cpp
+  src/auth3d_runtime_patch.cpp
   src/catalog_runtime.cpp
   src/i18n.cpp
   src/panel.cpp

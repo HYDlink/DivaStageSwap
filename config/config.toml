@@ -1,6 +1,6 @@
 enabled = true
 name = "DIVA Stage Swap"
-description = "Replace a PV's stage with another song's stage before playback (target-stage lighting, old scene Auth3D hidden). Configure in settings.ini."
-version = "0.2.2"
-author = "DivaStageSwap contributors"
+description = "GitHub: https://github.com/HYDlink/DivaStageSwap\nUpdates: https://github.com/HYDlink/DivaStageSwap/releases/latest\n\nSwap any PV's stage with another song's stage via the in-game F7 gallery (hot-swap, target-stage lighting & cross-song sky/stage animation fixes)."
+version = "0.2.3"
+author = "HYDlink"
 dll = ["DivaStageSwap.dll"]

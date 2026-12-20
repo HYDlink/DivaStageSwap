@@ -77,7 +77,7 @@
 | `0x2E1190/11D0` | `Handle::is_valid / get_uid` | 均为桩 |
 | `0x2E1300/1340` | `Handle::set_frame_req(h, float) / set_frame_max(h, float)` | `0x248A25 / 0x248A30`（change_field）校验 |
 | `0x2E1460/14E0/1520/1750` | `Handle::set_pause / set_enabled / set_looped / set_visible` | `0x25F32D / 0x25F315 / 0x25F321 / 0x248A46` 校验 |
-| `0x14AC188` | `Auth3dManager` 场景槽位数组（步长 `0xC90`） | 按 `handle & 0x7FFF` 索引；`+0x00 M_uid`、`+0x04 my_handle`、`+0x08` 标志字节、`+0xC70 load_state`（0=未加载, 1=加载中, 2=就绪） |
+| `0x14AC188` | `Auth3dManager` 场景槽位数组（步长 `0xC90`，256 槽） | 按 `handle & 0x7FFF` 索引；`+0x00 M_uid`、`+0x04 my_handle`、`+0xB50/+0xB58 object_holder`（元素 `0xC40`，`+0x2C8 fcurve_visibility`、`+0x334 visibility`、`+0xAF8/+0xB18/+0xB38 name/uid_name/parent_name`）、`+0xC70 load_state`（2=就绪）；完整偏移与校验点见 [AUTH3D_STAGE_ADAPTATION.md](AUTH3D_STAGE_ADAPTATION.md) |
 | `0x4BC9C0` | `int32_t(int32_t)` 恒等 | 证明 `pv+0x00` 即 PV 编号 |
 
 ### Auth3D 跨曲注入关键坑点（2026-12-06 实机踩坑记录）
@@ -162,3 +162,7 @@
 2. **游戏内确定性崩溃抓栈**：游戏/运行库会覆盖 `SetUnhandledExceptionFilter`；须在 `Init` 注册最高优先级无锁 `AddVectoredExceptionHandler(1, ...)`，仅捕获致命硬件异常（`0xC0000005` 等），用 `CreateFileW/WriteFile` 直接同步落盘 `异常码 + 读写地址 + RtlCaptureStackBackTrace 8 层 模块+RVA`，避免在异常上下文里用 `std::mutex` 或 C++ 流死锁。
 3. **4K / 高分屏 ImGui 缩放**：游戏全屏 4K 时 `DisplaySize` 为 `3840x2160`（`FramebufferScale=1.0`），不能写死 1080p 字号；须按 `clamp(DisplaySize.y / 1080.0f, 0.75f, 3.0f) * ui_scale` 动态重建字体图集并在 `ApplyUiTheme` 后单次 `ScaleAllSizes(effectiveScale)`。
 4. **缩略图编码**：静态链接官方 `libwebp`（仅编核心 `webp` 目标，关闭 tools/mux/extras，DLL 仅增约 346 KB），直接从缩放后的 RGBA8 像素 `WebPEncodeRGBA` 编码 480×270 WebP（质量 85，单张 6–35 KB），比 JPEG 更小更清晰。
+
+## 11. Auth3D 运行期 Scene / Object / Fcurve 布局（2026-12-20 核对）
+
+详细偏移表、指令字节证据、`Fcurve::get (0x2CD590)` / `ModelTransform::get (0x2CF380)` 实测外推/插值语义与跨 CRT 原地修改铁律已沉淀至跨项目共用参考 [../../shared/docs/AUTH3D_A3DA_REFERENCE.md](../../shared/docs/AUTH3D_A3DA_REFERENCE.md) 与本项目适配总文档 [AUTH3D_STAGE_ADAPTATION.md](AUTH3D_STAGE_ADAPTATION.md)；全部 14 处特征字节均已纳入 `VerifyAuth3dPatchSites` 与 `HookSiteCheck`（含 `Object +0x118/+0x1F0/+0x2C8/+0x334/+0xB18` 与 `Fcurve +0x04/+0x10/+0x18/+0x38/+0x40`）。

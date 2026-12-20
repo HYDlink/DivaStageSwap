@@ -1,6 +1,8 @@
 // 舞台替换决策与设置解析的单元测试（自动回归，不代表实机通过）。
+#include "auth3d_adapter.h"
 #include "settings.h"
 #include "stage_policy.h"
+#include <cmath>
 #include <cstdio>
 #include <map>
 
@@ -93,6 +95,191 @@ int main() {
         CHECK((p1.sceneNames==std::vector<std::string>{"STGD2PV037S01_EFF_002"}));
         const auto p2=SelectTargetStageAuth3d("STGD2PV037S01_SNOW",multiPhase,true);
         CHECK((p2.sceneNames==std::vector<std::string>{"STGD2PV037S01_EFF_002"}));
+    }
+    // 同曲跨子舞台共享总控 Auth3D（如 STGPV612S03 共用 STGPV612S01_EFF_SI_001）
+    {
+        std::vector<StageFieldAuthSample> pv612s03{
+            {{"STGPV612S01_EFF_SI_001","STGPV612S01_HRC_001"},"STGPV612S03_EFF_LT_055"},
+            {{"STGPV612S01_EFF_SI_001"},"STGPV612S03_EFF_LT_055"},
+            {{"STGPV612S01_EFF_SI_001"},"STGPV612S03_EFF_LT_055"},
+            {{"STGPV612S01_EFF_SI_002"},"STGPV612S03_EFF_LT_055"},
+        };
+        const auto p=SelectTargetStageAuth3d("STGPV612S03",pv612s03,true);
+        CHECK((p.sceneNames==std::vector<std::string>{"STGPV612S01_EFF_SI_001"}));
+        CHECK(p.lightName=="STGPV612S03_EFF_LT_055");
+    }
+    // 舞台前缀提取与携带 Auth3D 显隐修补决策
+    {
+        CHECK(ExtractStagePrefix("STGPV612S01_EFF_SKY01")=="STGPV612S01");
+        CHECK(ExtractStagePrefix("STGD2PV061S02_EFF_002")=="STGD2PV061S02");
+        CHECK(ExtractStagePrefix("STGNS001_EFF_001")=="STGNS001");
+        CHECK(ExtractStagePrefix("STGD2NS065_EFF_001")=="STGD2NS065");
+        CHECK(ExtractStagePrefix("STGPV10028S01_EFF_SKY")=="STGPV10028S01");
+        CHECK(ExtractStagePrefix("NULL").empty());
+
+        // 模拟 STGPV612S01_EFF_SI_001 多舞台总控场景（S01 天空/海面/短暂花朵 + S03 天空/海面）
+        std::vector<SceneObjectVisInfo> si612;
+        auto mkObj=[](const char* uid,std::vector<VisKey> ks,float maxF=11470.0f) {
+            SceneObjectVisInfo o;
+            o.uidName=uid;
+            o.fcurveType=4;
+            o.maxFrame=maxF;
+            o.keys=std::move(ks);
+            return o;
+        };
+        si612.push_back(mkObj("STGPV612S01_EFF_SKY01",{{0,1},{3762,0},{4022,1},{4246,0},{4682,1},{5122,0},{5356,1},{5716,0},{7194,1},{9472,0},{10386,1},{10586,0}}));
+        si612.push_back(mkObj("STGPV612S01_EFF_SEA",{{0,0},{2172,1},{3762,0},{4022,1},{4246,0},{4682,1},{5122,0},{5356,1},{5716,0},{7194,1},{9472,0},{10386,1},{10586,0}}));
+        si612.push_back(mkObj("STGPV612S01_EFF_FLOWER",{{0,0},{5356,1},{5716,0}}));
+        si612.push_back(mkObj("STGPV612S03_EFF_SKY01",{{0,0},{3762,1},{4022,0},{4246,1},{4682,0},{5122,1},{5356,0},{6732,1},{7194,0},{9472,1},{10386,0},{10586,1}}));
+        si612.push_back(mkObj("STGPV612S03_EFF_SEA",{{0,0},{3762,1},{4022,0},{4246,1},{4682,0},{5122,1},{5356,0},{6732,1},{7194,0},{9472,1},{10386,0},{10586,1}}));
+        si612.push_back(mkObj("STGPV612S04_EFF_RIVER",{{5715,0},{5716,1},{6500,0}}));
+        si612.push_back(mkObj("STGPV612S02_EFF_BURANKO",{{2827,0},{2828,1},{3222,0},{6500,1},{6732,0}}));
+
+        // 目标 STGPV612S01：S01 天空与海面常驻可见，短暂花朵保留动画，S02/S03/S04 隐藏
+        const auto ovS01=PlanCarriedSceneVisibility("STGPV612S01",si612);
+        CHECK(ovS01[0]==VisOverride::ForceVisible);
+        CHECK(ovS01[1]==VisOverride::ForceVisible);
+        CHECK(ovS01[2]==VisOverride::Keep);
+        CHECK(ovS01[3]==VisOverride::ForceHidden);
+        CHECK(ovS01[4]==VisOverride::ForceHidden);
+        CHECK(ovS01[5]==VisOverride::ForceHidden);
+        CHECK(ovS01[6]==VisOverride::ForceHidden);
+
+        // 目标 STGPV612S03：S03 天空与海面常驻可见（第 0 帧即亮），S01/S02/S04 隐藏
+        const auto ovS03=PlanCarriedSceneVisibility("STGPV612S03",si612);
+        CHECK(ovS03[0]==VisOverride::ForceHidden);
+        CHECK(ovS03[1]==VisOverride::ForceHidden);
+        CHECK(ovS03[2]==VisOverride::ForceHidden);
+        CHECK(ovS03[3]==VisOverride::ForceVisible);
+        CHECK(ovS03[4]==VisOverride::ForceVisible);
+        CHECK(ovS03[5]==VisOverride::ForceHidden);
+        CHECK(ovS03[6]==VisOverride::ForceHidden);
+
+        // 单舞台互补双天空（如 STGPV642S01 SKY_A + SKY_B，无黑天缺口）：不得强改
+        std::vector<SceneObjectVisInfo> dualSky;
+        dualSky.push_back(mkObj("STGPV642S01_EFF_SKY_A",{{0,1},{1200,0},{4030,1},{4350,0}},5151.0f));
+        dualSky.push_back(mkObj("STGPV642S01_EFF_SKY_B",{{0,0},{1200,1},{4030,0},{4350,1}},5151.0f));
+        const auto ovDual=PlanCarriedSceneVisibility("STGPV642S01",dualSky);
+        CHECK(ovDual[0]==VisOverride::Keep && ovDual[1]==VisOverride::Keep);
+
+        // 单舞台天空黑洞兜底 + 父 NULL 节点穿透置可见
+        std::vector<SceneObjectVisInfo> singleGap;
+        SceneObjectVisInfo parentNull=mkObj("NULL",{{0,1},{500,0}},1000.0f);
+        parentNull.name="OBJ_NULL__SKY_ROOT";
+        SceneObjectVisInfo skyChild=mkObj("STGPV999S01_EFF_SKY01",{{0,1},{500,0}},1000.0f);
+        skyChild.parentName="OBJ_NULL__SKY_ROOT";
+        singleGap.push_back(parentNull);
+        singleGap.push_back(skyChild);
+        const auto ovGap=PlanCarriedSceneVisibility("STGPV999S01",singleGap);
+        CHECK(ovGap[0]==VisOverride::ForceVisible && ovGap[1]==VisOverride::ForceVisible);
+    }
+    // A3：天空/云层/海面瞬移与猛转平滑（词边界防误伤、mod 2π 过零保护、扣差值展开、CycleOffset 同步、昼夜远移对保护）
+    {
+        CHECK(IsSkyEnvObjectName("STGPV612S01_EFF_SKY01"));
+        CHECK(IsSkyEnvObjectName("STGPV612S01_EFF_SEA"));
+        CHECK(IsSkyEnvObjectName("STGPV613S01_EFF_CLOUDE"));
+        CHECK(IsSkyEnvObjectName("STGPV242S01_EFF_DOME_REFLECT_000"));
+        CHECK(IsSkyEnvObjectName("STGPV740S05_EFF_CUT42_CUT49_CLOUD_A"));
+        CHECK(!IsSkyEnvObjectName("STGPV253S06_EFF_FIRE_SKYBLUE"));
+        CHECK(!IsSkyEnvObjectName("STGPV253S05_SEARCHLIGHTA3"));
+        CHECK(!IsSkyEnvObjectName("STGPV612S01_EFF_SEAT"));
+
+        auto nearEq=[](float a,float b,float eps=1e-3f) { return std::fabs(a-b)<=eps; };
+
+        // 1. STGPV612S01_EFF_SKY01 真实形态：trans.z 开场 -550 随后长期停在 0；rot.y 慢飘 + 单帧猛转(-291.9°) + Linear 外推
+        SceneObjectMotionInfo sky612;
+        sky612.uidName="STGPV612S01_EFF_SKY01";
+        sky612.trans[2].type=3;
+        sky612.trans[2].maxFrame=11470.0f;
+        sky612.trans[2].keys={
+            {299.0f,-550.0f,0.0f,166.667f},
+            {300.0f,0.0f,166.667f,0.0f},
+            {4891.0f,0.0f,0.0f,-166.667f},
+            {4892.0f,-200.0f,-166.667f,0.0f},
+            {5121.0f,-200.0f,0.0f,166.667f},
+            {5122.0f,0.0f,166.667f,0.0f},
+        };
+        sky612.rot[1].type=3;
+        sky612.rot[1].epTypePost=1; // Linear
+        sky612.rot[1].maxFrame=11470.0f;
+        sky612.rot[1].keys={
+            {0.0f,-0.0279f,0.0f,-0.00006f},
+            {3409.0f,-0.2174f,-0.00006f,0.50121f},
+            {3410.0f,0.2838f,0.50121f,-0.00006f},
+            {10385.0f,-0.1040f,-0.00006f,-5.09499f},
+            {10386.0f,-5.1990f,-5.09499f,-0.00006f},
+            {11468.0f,-5.2592f,-0.00006f,-0.00006f},
+        };
+        // 2. 欧拉角纯过零绕圈（359°→1°）不应被误判为瞬转
+        SceneObjectMotionInfo wrapSky;
+        wrapSky.uidName="STGPV612S01_EFF_CLOUD02";
+        wrapSky.rot[1].type=3;
+        wrapSky.rot[1].maxFrame=2000.0f;
+        wrapSky.rot[1].keys={
+            {0.0f,6.2657f,0.0f,0.0f},
+            {100.0f,6.2657f,0.0f,0.0f},
+            {101.0f,0.0175f,0.0f,0.0f},
+            {500.0f,0.1000f,0.0f,0.0f},
+        };
+        // 3. CycleOffset 云层带单帧跳变：须同步更新 valueDelta
+        SceneObjectMotionInfo cycleCloud;
+        cycleCloud.uidName="STGPV612S01_EFF_CLOUD_CYC";
+        cycleCloud.rot[2].type=3;
+        cycleCloud.rot[2].epTypePre=3;
+        cycleCloud.rot[2].epTypePost=3;
+        cycleCloud.rot[2].maxFrame=1000.0f;
+        cycleCloud.rot[2].keys={
+            {0.0f,0.0f,0.0f,0.001f},
+            {100.0f,0.1f,0.001f,2.0f},
+            {101.0f,2.1f,2.0f,0.001f},
+            {201.0f,2.2f,0.001f,0.001f},
+        };
+        // 4. 误名烟花与被 A2 隐藏的异舞台天空：不得修补
+        SceneObjectMotionInfo firework;
+        firework.uidName="STGPV612S01_EFF_FIRE_SKYBLUE";
+        firework.trans[0].type=3;
+        firework.trans[0].keys={{0.0f,0.0f,0,0},{1.0f,50.0f,0,0}};
+        SceneObjectMotionInfo foreignSky;
+        foreignSky.uidName="STGPV612S03_EFF_SKY01";
+        foreignSky.trans[0].type=3;
+        foreignSky.trans[0].keys={{0.0f,0.0f,0,0},{1.0f,500.0f,0,0}};
+
+        const std::vector<SceneObjectMotionInfo> objs{sky612,wrapSky,cycleCloud,firework,foreignSky};
+        const std::vector<VisOverride> vis{VisOverride::ForceVisible,VisOverride::Keep,VisOverride::Keep,VisOverride::Keep,VisOverride::ForceHidden};
+        const auto mp=PlanCarriedSceneMotionSmoothing("STGPV612S01",objs,vis);
+
+        CHECK(mp[0].trans[2].kind==TrackPatchKind::SetStatic);
+        CHECK(nearEq(mp[0].trans[2].staticValue,0.0f));
+        CHECK(mp[0].rot[1].kind==TrackPatchKind::ReplaceKeys);
+        CHECK(mp[0].rot[1].keys.size()==6);
+        CHECK(nearEq(mp[0].rot[1].keys[1].value,-0.2174f));
+        CHECK(nearEq(mp[0].rot[1].keys[2].value,-0.2174f));
+        CHECK(nearEq(mp[0].rot[1].keys[1].rSlope,0.0f));
+        CHECK(nearEq(mp[0].rot[1].keys[2].lSlope,0.0f));
+        CHECK(nearEq(mp[0].rot[1].keys[3].value,-0.6052f));
+        CHECK(nearEq(mp[0].rot[1].keys[4].value,-0.6052f));
+        CHECK(nearEq(mp[0].rot[1].keys[5].value,-0.6654f));
+        CHECK(nearEq(mp[0].rot[1].keys[5].rSlope,-0.00006f));
+
+        CHECK(!mp[1].Any());
+        CHECK(mp[2].rot[2].kind==TrackPatchKind::ReplaceKeys);
+        CHECK(mp[2].rot[2].updateValueDelta);
+        CHECK(nearEq(mp[2].rot[2].newValueDelta,0.2f));
+        CHECK(!mp[3].Any());
+        CHECK(!mp[4].Any());
+
+        // 5. 成对昼夜远移天空（STGPV238S01_SKY_DAY3/NIGHT3 在 0↔500m 互补切换）：trans.y 必须跳过保护
+        SceneObjectMotionInfo daySky,nightSky;
+        daySky.uidName="STGPV238S01_SKY_DAY3";
+        daySky.trans[1].type=2;
+        daySky.trans[1].maxFrame=10000.0f;
+        daySky.trans[1].keys={{0.0f,0.0f,0,0},{8350.0f,0.0f,0,0},{8350.0f,500.0f,0,0}};
+        nightSky.uidName="STGPV238S01_SKY_NIGHT3";
+        nightSky.trans[1].type=2;
+        nightSky.trans[1].maxFrame=10000.0f;
+        nightSky.trans[1].keys={{0.0f,500.0f,0,0},{8566.0f,500.0f,0,0},{8566.0f,0.0f,0,0}};
+        const auto mpPair=PlanCarriedSceneMotionSmoothing("STGPV238S01",{daySky,nightSky},{VisOverride::Keep,VisOverride::Keep});
+        CHECK(!mpPair[0].Any() && !mpPair[1].Any());
     }
     // 保留原舞台预加载
     {

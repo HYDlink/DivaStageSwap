@@ -1,4 +1,6 @@
 #include "native_hooks.h"
+#include "auth3d_adapter.h"
+#include "auth3d_runtime_patch.h"
 #include "freeze_stub.h"
 #include "native_layout.h"
 #include "utf8_util.h"
@@ -76,6 +78,7 @@ struct TargetAuth {
     std::string name;
     std::vector<int32_t> uids;
     std::vector<int32_t> handles;
+    std::vector<uint8_t> patched; // 与 handles 对齐：场景 load_state==2 后一次性修补显隐曲线
     bool created=false;
     bool active=false;
 };
@@ -204,6 +207,7 @@ struct State {
     CalcCameraMatrixFn calcCameraMatrix=nullptr;
     RobCharaSetDispFn robCharaSetDisp=nullptr;
     Auth3dLightCtrlFn originalAuth3dLightCtrl=nullptr;
+    bool auth3dVisPatchSupported=false;
     bool studioSupported=false;
     bool studioCameraSupported=false;
     bool studioCharaHideSupported=false;
@@ -596,6 +600,7 @@ void EnsureTargetAuth3dCreated() {
             st.handleSetPause(&h,false);
             st.handleSetVisible(&h,false);
             t.handles.push_back(h);
+            t.patched.push_back(0);
             if(!handleList.empty()) handleList+=",";
             handleList+=std::to_string(uid)+"->"+std::to_string(h);
         }
@@ -604,6 +609,25 @@ void EnsureTargetAuth3dCreated() {
                 +" ("+handleList+")");
     }
     ActivateTargetAuth(ActiveDisplayStage());
+}
+
+void PatchLoadedTargetAuthVisibility() {
+    auto& st=S();
+    auto& s=st.session;
+    if(!st.auth3dVisPatchSupported || !s.active || s.targetAuth.empty()) return;
+    for(auto& t:s.targetAuth) {
+        if(!t.created) continue;
+        if(t.patched.size()!=t.handles.size()) t.patched.resize(t.handles.size(),0);
+        for(size_t i=0;i<t.handles.size();++i) {
+            if(t.patched[i]) continue;
+            int32_t h=t.handles[i];
+            if(!st.handleIsValid || !st.handleIsValid(&h)) { t.patched[i]=1; continue; }
+            const int32_t uid=st.handleGetUid(&h);
+            const char* a3dName=st.auth3dName?st.auth3dName(uid):nullptr;
+            const std::string sceneName=a3dName?std::string(a3dName):std::to_string(uid);
+            if(TryPatchLoadedAuth3dScene(st.base,h,t.name,sceneName,st.log)) t.patched[i]=1;
+        }
+    }
 }
 
 void RequestTargetStageAuth3d(int32_t targetStage,const std::string& targetName,bool includeLight) {
@@ -1451,6 +1475,9 @@ void InstallHooks() {
     const bool lightCtrlOk=
         CheckSite("Auth3d::Light::ctrl",b+nl::rva::kAuth3dLightCtrl,{0x48,0x83,0xEC,0x38,0x4C,0x8B,0xC9,0x33,0xC9,0xE8,0xC2,0xFB,0x15,0x00});
     if(lightCtrlOk) st.originalAuth3dLightCtrl=reinterpret_cast<Auth3dLightCtrlFn>(b+nl::rva::kAuth3dLightCtrl);
+    // 携带 Auth3D 显隐修补所需的结构体偏移校验（委托独立模块 auth3d_runtime_patch，不挂 Hook）。
+    st.auth3dVisPatchSupported=VerifyAuth3dPatchSites(b,st.log);
+    if(!st.auth3dVisPatchSupported) Log("携带 Auth3D 显隐修补特征字节不符，已停用（不影响舞台替换）。");
     const bool inputOk=CheckInputSite(b+nl::rva::kGetInputState);
     if(inputOk) st.originalInput=reinterpret_cast<InputFn>(b+nl::rva::kGetInputState);
 
@@ -1593,7 +1620,10 @@ void TickRuntime() {
     auto& st=S();
     if(st.base) LogFtUiOuterIfChanged(st.base);
     auto& s=st.session;
-    if(s.active && !s.targetAuth.empty()) EnsureTargetAuth3dCreated();
+    if(s.active && !s.targetAuth.empty()) {
+        EnsureTargetAuth3dCreated();
+        PatchLoadedTargetAuthVisibility();
+    }
     TickStudio();
     if(!StudioBusy()) ProcessHotSwitch();
 }
